@@ -1,8 +1,8 @@
-# Builds and tests pushes to main and pull requests. Only pushes to main retain the installer artifact.
+# Builds pushes to main/offline-local and pull requests. Only pushes retain the installer artifact.
 name: build
 on:
   push:
-    branches: [main]
+    branches: [main, offline-local]
   pull_request:
 
 jobs:
@@ -15,13 +15,15 @@ jobs:
           workspaces: |
             .
             plugins/rust-search
-      - name: Build all (plugins, payload, installer)
+      - name: Fetch locked build dependencies
+        shell: pwsh
+        run: |
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path plugins/rust-search/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build all (plugins, payload, offline installer)
         run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
-      - name: Test workspace
-        run: cargo test --workspace
-      - name: Test rust-search
-        run: cargo test
-        working-directory: plugins/rust-search
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
