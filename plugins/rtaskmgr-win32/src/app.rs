@@ -151,20 +151,16 @@ pub struct App {
     pub last_tick: Cell<Instant>,
 }
 
-fn layout_log_path() -> Option<&'static std::ffi::OsString> {
-    static P: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG")).as_ref()
-}
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
 fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {
+    let end_task = t!("Снять задачу (Alt+E)", "End task (Alt+E)", ja: "タスクの終了 (Alt+E)", pt: "Finalizar tarefa (Alt+E)", zh: "结束任务 (Alt+E)");
     match p {
-        Page::Processes => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::Efficiency, t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式"), '\u{E945}'), (Btn::More, "", '\u{E712}')],
-        Page::Users => vec![(Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
-        Page::Details => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
+        Page::Processes => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, end_task, '\u{E711}'), (Btn::Efficiency, t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式"), '\u{E945}'), (Btn::More, "", '\u{E712}')],
+        Page::Users => vec![(Btn::EndTask, end_task, '\u{E711}'), (Btn::More, "", '\u{E712}')],
+        Page::Details => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, end_task, '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Services => vec![(Btn::SvcStart, t!("Запустить", "Start", ja: "開始", pt: "Iniciar", zh: "启动"), '\u{E768}'), (Btn::SvcStop, t!("Остановить", "Stop", ja: "停止", pt: "Parar", zh: "停止"), '\u{E71A}'), (Btn::More, "", '\u{E712}')],
         Page::Startup => vec![(Btn::StartEnable, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), '\u{E73E}'), (Btn::StartDisable, t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Rules => vec![(Btn::RuleDelete, t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), '\u{E74D}'), (Btn::More, "", '\u{E712}')],
@@ -299,18 +295,6 @@ impl App {
                 winapi::um::wingdi::SelectObject(mem, old);
                 winapi::um::wingdi::DeleteObject(bmp as *mut _);
                 winapi::um::wingdi::DeleteDC(mem);
-                if let Some(path) = layout_log_path() {
-                    // только для автотестов: где лежат кнопки, шапка и первая строка (физические пиксели клиентской области)
-                    let mut t = format!("scale={}\nrow0={:?}\nheader={:?}\n", self.scale, (lay.rows_area.l, lay.rows_area.t, lay.rows_area.r, lay.rows_area.b), (lay.header.l, lay.header.t, lay.header.r, lay.header.b));
-                    for (r, b, _, _) in &lay.buttons {
-                        t += &format!("{:?}={},{},{},{}\n", b, r.l, r.t, r.r, r.b);
-                    }
-                    for (i, r) in lay.nav_items.iter().enumerate() {
-                        t += &format!("nav{i}={},{},{},{}\n", r.l, r.t, r.r, r.b);
-                    }
-                    t += &format!("toggle={},{},{},{}\ncols={:?}\n", lay.nav_toggle.l, lay.nav_toggle.t, lay.nav_toggle.r, lay.nav_toggle.b, lay.col_x);
-                    let _ = std::fs::write(path, t);
-                }
                 ui.lay = Some(lay);
             }
             EndPaint(hwnd, &ps);
@@ -451,9 +435,6 @@ impl App {
     pub fn on_tip_timer(&self, hwnd: HWND) {
         unsafe { KillTimer(hwnd, 77) };
         let Some(tip) = self.pending_tip().borrow_mut().take() else { return };
-        if let Some(log) = std::env::var_os("RTASKMGR_TIP_LOG") {
-            let _ = std::fs::write(log, &tip.0); // только для автотестов: какой текст показала бы подсказка
-        }
         self.ui.borrow_mut().tip = Some(tip);
         self.invalidate();
     }
@@ -577,6 +558,31 @@ impl App {
         (p.x, p.y)
     }
 
+    pub fn on_end_key(&self, msg: u32, key: usize, flags: isize, editing: bool) -> Option<isize> {
+        if !matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_SYSCHAR) {
+            return None;
+        }
+        let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT) } < 0;
+        let alt = flags & (1 << 29) != 0;
+        if ctrl || shift {
+            return None;
+        }
+        if msg == WM_SYSCHAR && alt && matches!(key as u32, 0x45 | 0x65) {
+            return Some(0);
+        }
+        let end = msg == WM_SYSKEYDOWN && alt && key == b'E' as usize
+            || msg == WM_KEYDOWN && key == VK_DELETE as usize && !editing && unsafe { GetKeyState(VK_MENU) } >= 0;
+        if !end {
+            return None;
+        }
+        // A held key must not end another task after the list refreshes.
+        if flags & (1 << 30) == 0 && matches!(self.ui.borrow().page, Page::Processes | Page::Users | Page::Details) {
+            self.do_act(Act::EndTask);
+        }
+        Some(0)
+    }
+
     pub fn on_key(&self, hwnd: HWND, vk: u32) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
         let (page, n) = {
@@ -611,10 +617,6 @@ impl App {
                         self.toggle_expand(&k);
                     }
                 }
-                None
-            }
-            VK_DELETE => {
-                self.do_act(Act::EndTask);
                 None
             }
             VK_F5 => {
@@ -818,7 +820,7 @@ impl App {
                         v.push(MI::Sep);
                     }
                 v.extend([
-                    MI::Item(t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), Act::EndTask),
+                    MI::Item(t!("Снять задачу\tDel / Alt+E", "End task\tDel / Alt+E", ja: "タスクの終了\tDel / Alt+E", pt: "Finalizar tarefa\tDel / Alt+E", zh: "结束任务\tDel / Alt+E"), Act::EndTask),
                     MI::Item(t!("Завершить дерево процессов", "End process tree", ja: "プロセス ツリーの終了", pt: "Finalizar árvore de processos", zh: "结束进程树"), Act::EndTree),
                     MI::Item(t!("Режим эффективности", "Efficiency mode", ja: "効率モード", pt: "Modo de eficiência", zh: "能效模式"), Act::Efficiency),
                     MI::Item(t!("Приостановить", "Suspend", ja: "中断", pt: "Suspender", zh: "挂起"), Act::Suspend(true)),

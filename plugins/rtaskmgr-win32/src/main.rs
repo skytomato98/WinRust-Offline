@@ -25,7 +25,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use ui::*;
 use winapi::um::winuser::*;
@@ -201,7 +201,11 @@ fn main() {
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
+        if let Some(result) = a.on_end_key(msg, w, l, false) {
+            return Some(result);
+        }
         match msg {
+            WM_GETDLGCODE => Some(DLGC_WANTARROWS as isize),
             WM_PAINT => {
                 a.paint(hwnd);
                 Some(0)
@@ -264,6 +268,23 @@ fn main() {
             }
             _ => None,
         }
+    })
+    .unwrap();
+
+    let a = app.clone();
+    let _search_keys = nwg::bind_raw_event_handler(&app.search.handle, 0x10001, move |_, msg, w, l| -> Option<isize> {
+        if let Some(result) = a.on_end_key(msg, w, l, true) {
+            return Some(result);
+        }
+        if msg == WM_KEYDOWN && matches!(w as i32, VK_ESCAPE | VK_DOWN | VK_UP)
+            && let Some(hwnd) = a.win.handle.hwnd() {
+                unsafe { SetFocus(hwnd) };
+                if w as i32 != VK_ESCAPE {
+                    a.on_key(hwnd, w as u32);
+                }
+                return Some(0);
+            }
+        None
     })
     .unwrap();
 

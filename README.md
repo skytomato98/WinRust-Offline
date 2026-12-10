@@ -16,6 +16,7 @@ The fork retains the upstream Git history and original [MIT](LICENSE-MIT) / [Apa
 - Native tray hover callbacks allow applications such as QQ/TIM to display their own unread-message popups. WinRust does not read chat contents. Behavior still depends on the application's tray implementation.
 - Quick settings includes a playback-device picker beside the volume slider. Volume controls follow the current default device.
 - Settings choice buttons receive clicks correctly, and file-manager scrollbars follow the active palette.
+- Task Manager supports `Alt+E` to end the selected task and `Delete` when the list has focus. Delete still edits text in the search field; press Down to focus the results. Holding an end-task shortcut triggers it only once.
 - Restart and shutdown buttons have been removed from the taskbar's right-hand section.
 
 ## Offline behavior
