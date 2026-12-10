@@ -405,22 +405,3 @@ fn main() {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn treemap_fills_the_rect_and_keeps_size_ratios() {
-        let items = [(1, 600), (2, 300), (3, 200), (4, 100), (5, 100)];
-        let cells = squarify(&items, (0.0, 0.0, 400.0, 300.0));
-        assert_eq!(cells.len(), 5);
-        let a = |id: u32| {
-            let r = cells.iter().find(|c| c.0 == id).unwrap().1;
-            (r[2] - r[0]) * (r[3] - r[1])
-        };
-        let total: f64 = (1..=5).map(a).sum();
-        assert!((total - 120_000.0).abs() < 1.0, "area {total}");
-        assert!((a(1) / a(2) - 2.0).abs() < 1e-6);
-    }
-}

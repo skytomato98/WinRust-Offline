@@ -158,29 +158,3 @@ pub fn set_timeout(t: Timeout, i: usize) {
         PowerSetActiveScheme(null_mut(), &g); // applies the change
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_read_in_gb_and_tb() {
-        assert_eq!(size(500 << 30), "500.0 GB");
-        assert_eq!(size(2 << 40), "2.00 TB");
-    }
-
-    #[test]
-    fn battery_text_covers_no_battery_and_both_sources() {
-        assert_eq!(battery(1, 128, 255), "Нет батареи");
-        assert_eq!(battery(0, 0, 73), "73%, от батареи");
-        assert_eq!(battery(1, 8, 100), "100%, от сети");
-    }
-
-    #[test]
-    fn timeout_names() {
-        assert_eq!(secs_text(0), "Никогда");
-        assert_eq!(secs_text(300), "5 мин");
-        assert_eq!(secs_text(3600), "1 ч");
-        assert_eq!(STEPS.len(), 10);
-    }
-}

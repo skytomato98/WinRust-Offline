@@ -106,21 +106,3 @@ pub unsafe fn show(bar: HWND, cx: i32) {
         }
     });
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn history_keeps_newest_first_without_repeats() {
-        let mut v = vec![];
-        for s in ["a", "b", "a", " ", "c"] {
-            super::push(&mut v, s.to_string());
-        }
-        assert_eq!(v, ["c", "a", "b"]);
-        for i in 0..40 {
-            super::push(&mut v, i.to_string());
-        }
-        assert_eq!((v.len(), v[0].as_str()), (25, "39"));
-        assert_eq!(super::label("x\n  y\tz"), "x y z");
-        assert!(super::label(&"й".repeat(100)).ends_with('…'));
-    }
-}

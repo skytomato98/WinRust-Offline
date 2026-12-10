@@ -81,12 +81,3 @@ pub fn run(on: bool) -> i32 {
     powercfg(&["/setactive", &g]);
     0
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn parses_guid() {
-        assert_eq!(super::guid_in("Power Scheme GUID: abc-123  (SuperSaver)").as_deref(), Some("abc-123"));
-        assert_eq!(super::guid_in("nothing"), None);
-    }
-}

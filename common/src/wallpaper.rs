@@ -79,19 +79,3 @@ pub fn bmp(changed: bool) -> Option<PathBuf> {
     }
     dst.is_file().then_some(dst)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn converts_a_jpeg_to_bmp() {
-        let src = r"C:\Windows\Web\Wallpaper\Windows\img0.jpg";
-        if !std::path::Path::new(src).is_file() {
-            return;
-        }
-        let dst = std::env::temp_dir().join("winrust-wallpaper-test.bmp");
-        let _ = std::fs::remove_file(&dst);
-        super::to_bmp(src, &dst);
-        assert_eq!(&std::fs::read(&dst).unwrap()[..2], b"BM");
-        let _ = std::fs::remove_file(dst);
-    }
-}

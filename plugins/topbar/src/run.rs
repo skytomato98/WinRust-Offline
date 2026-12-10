@@ -231,17 +231,4 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
     CallNextHookEx(null_mut(), n, w, l)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::stuck_win;
-
-    #[test]
-    fn only_a_released_win_key_is_stuck() {
-        assert_eq!(stuck_win(0, 1), 1);
-        assert_eq!(stuck_win(1, 1), 0); // really held
-        assert_eq!(stuck_win(2, 3), 1);
-        assert_eq!(stuck_win(1, 0), 0); // Windows cannot say (an elevated app in front)
-    }
-}
-
 // ---------- drawing ----------

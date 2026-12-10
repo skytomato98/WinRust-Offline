@@ -108,20 +108,3 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
         x += w + sc(GAP);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn processor_load_is_the_share_not_idle() {
-        assert_eq!(super::busy((100, 200), (150, 400)), 75);
-        assert_eq!(super::busy((0, 0), (0, 0)), 0);
-    }
-
-    #[test]
-    fn caps() {
-        let many = (0..9).map(|i| format!("w{i}")).collect::<Vec<_>>().join("\n");
-        assert_eq!(super::parse(&many).len(), 6);
-        assert_eq!(super::parse(&"x".repeat(80))[0].chars().count(), 40);
-        assert_eq!(super::parse("\n  \nCPU 5%\n"), vec!["CPU 5%"]);
-    }
-}

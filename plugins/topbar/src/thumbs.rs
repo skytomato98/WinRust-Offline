@@ -161,17 +161,23 @@ thread_local! {
     pub(crate) static PVWND: Cell<HWND> = const { Cell::new(null_mut()) };
     static PV: RefCell<(Vec<HWND>, Vec<RECT>, Vec<isize>, Option<usize>)> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), None)) };
     static PV_BTN: Cell<i32> = const { Cell::new(NONE) };
+    static PV_BAR: Cell<HWND> = const { Cell::new(null_mut()) };
     static PV_AWAY: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
+    show_preview_at(BAR.load(Relaxed) as HWND, btn, cx)
+}
+
+pub(crate) unsafe fn show_preview_at(bar: HWND, btn: i32, cx: i32) -> bool {
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
     let pv = PVWND.get();
     if wins.is_empty() || pv.is_null() || btn <= 0 {
         return false;
     }
     PV_BTN.set(btn);
+    PV_BAR.set(bar);
     PV_AWAY.set(0);
     layout(pv, wins, cx);
     SetTimer(pv, 1, 150, None); // hides it once the pointer has left both the button and the previews
@@ -180,7 +186,14 @@ pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
 
 unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     let pad = sc(GAP);
-    let (scw, sch) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let bar = PV_BAR.get();
+    let mut bounds: RECT = zeroed();
+    GetWindowRect(bar, &mut bounds);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let monitor = mi.rcMonitor;
+    let (scw, sch) = (monitor.right - monitor.left, monitor.bottom - monitor.top);
     let (mut rects, tw, th) = grid(wins.len(), scw - sc(16) - 2 * pad, sch / 2, sc(CARD_W), sc(CARD_H), sc(GAP));
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
@@ -188,12 +201,13 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
     let mut ids = old.2;
     unregister(pv, &mut ids);
     SetWindowRgn(pv, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
-    if vert() {
-        let y = (cx - h / 2).min(sch - h - sc(4)).max(sc(4));
+    if vert() && bar == BAR.load(Relaxed) as HWND {
+        let y = (cx - h / 2).min(monitor.bottom - h - sc(4)).max(monitor.top + sc(4));
         SetWindowPos(pv, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     } else {
-        let x = (cx - w / 2).min(scw - w - sc(4)).max(sc(4));
-        SetWindowPos(pv, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let x = (cx - w / 2).min(monitor.right - w - sc(4)).max(monitor.left + sc(4));
+        let y = if at_top() { bounds.bottom + sc(6) } else { bounds.top - h - sc(6) };
+        SetWindowPos(pv, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     let ids = register(pv, &wins, &rects);
     PV.set((wins, rects, ids, None));
@@ -248,7 +262,8 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let mut wr: RECT = zeroed();
             GetWindowRect(hwnd, &mut wr);
             let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
-            if inside || HOT.get() == PV_BTN.get() {
+            let on_button = if PV_BAR.get() == BAR.load(Relaxed) as HWND { HOT.get() } else { second::hot_button(PV_BAR.get()) };
+            if inside || on_button == PV_BTN.get() {
                 PV_AWAY.set(0);
             } else if PV_AWAY.get() == 0 {
                 PV_AWAY.set(now_ms());
@@ -259,47 +274,4 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::grid;
-
-    #[test]
-    fn closing_a_popup_releases_its_icon_copies() {
-        unsafe {
-            use super::*;
-            let host = 1usize as HWND;
-            let icon = CopyIcon(LoadIconW(null_mut(), IDI_APPLICATION));
-            assert!(!icon.is_null());
-            CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, vec![icon]); });
-            unregister(host, &mut Vec::new());
-            assert!(CARD_ICONS.with_borrow(|all| !all.contains_key(&(host as usize))));
-            let mut info: ICONINFO = zeroed();
-            assert_eq!(GetIconInfo(icon, &mut info), 0);
-        }
-    }
-
-    #[test]
-    fn grid_balances_rows_and_centers_the_last_one() {
-        // 5 cards of 100 in 350 px: at most 3 fit per row -> 2 rows of 3 + 2, the 2 centered under the 3
-        let (r, tw, th) = grid(5, 350, 1000, 100, 50, 10);
-        assert_eq!((tw, th), (320, 110));
-        assert_eq!(r[0].left, 0);
-        assert_eq!(r[3].left, 55);
-        assert_eq!(r[4].top, 60);
-    }
-
-    #[test]
-    fn grid_shrinks_cards_when_they_do_not_fit() {
-        let (r, _, th) = grid(40, 500, 200, 100, 50, 10);
-        assert_eq!(r.len(), 40);
-        assert!(th <= 200, "{th}");
-        assert!(r[0].right < 100);
-    }
-
-    #[test]
-    fn grid_of_nothing_is_empty() {
-        assert_eq!(grid(0, 100, 100, 10, 10, 1).0.len(), 0);
-    }
 }

@@ -268,7 +268,6 @@ unsafe extern "system" {
     fn DwmSetWindowAttribute(h: winapi::shared::windef::HWND, attr: u32, v: *const std::ffi::c_void, size: u32) -> i32;
 }
 
-
 /// Тёмная/светлая рамка и заголовок окна.
 pub fn set_dark_titlebar(h: winapi::shared::windef::HWND, dark: bool) {
     let v = dark as i32;
@@ -327,40 +326,6 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
         let mut t: winapi::um::minwinbase::SYSTEMTIME = std::mem::zeroed();
         winapi::um::sysinfoapi::GetLocalTime(&mut t);
         (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn taskmgr_args_from_ifeo() {
-        let a = |v: &[&str]| taskmgr_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(a(&["C:\\WINDOWS\\system32\\taskmgr.exe", "/0", "/startup"]).as_deref(), Some("/0 /startup"));
-        assert_eq!(a(&["\"C:\\Windows\\System32\\Taskmgr.exe\""]).as_deref(), Some(""));
-        assert_eq!(a(&["--tray"]), None);
-        assert_eq!(a(&[]), None);
-    }
-
-    #[test]
-    fn debug_spawn_is_released_and_runs_to_its_end() {
-        use winapi::um::{processthreadsapi::GetExitCodeProcess, synchapi::WaitForSingleObject};
-        let cmd = std::env::var("ComSpec").unwrap();
-        let h = spawn_past_ifeo(&cmd, &format!("\"{cmd}\" /c exit 7")).expect("spawn");
-        let mut code = 0u32;
-        unsafe {
-            assert_eq!(WaitForSingleObject(h, 10_000), 0, "a process we did not let go would hang here");
-            GetExitCodeProcess(h, &mut code);
-            CloseHandle(h);
-        }
-        assert_eq!(code, 7);
-    }
-    #[test]
-    fn first_bits() {
-        assert_eq!(first_n_bits(0b1111_0000, 2), 0b0011_0000);
-        assert_eq!(first_n_bits(0b1111, 4), 0b1111);
-        assert_eq!(first_n_bits(usize::MAX, 40), (1usize << 40) - 1); // ядра за пределами 32-го бита
     }
 }
 
@@ -505,20 +470,6 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
         }
     }
     false
-}
-
-#[cfg(test)]
-mod diag_tests {
-    use super::*;
-
-    #[test]
-    fn dpc_share_and_times() {
-        assert_eq!(dpc_share((0, 0, 0), (1000, 20, 10)), (2.0, 1.0));
-        assert_eq!(dpc_share((5, 0, 0), (5, 1, 1)), (0.0, 0.0));
-        let t = cpu_times().expect("NtQuerySystemInformation(8)");
-        assert!(t.0 > 0 && t.1 >= 0 && t.2 >= 0);
-        let _ = hung_windows();
-    }
 }
 
 /// Завершает процесс (TerminateProcess).

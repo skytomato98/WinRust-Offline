@@ -3,13 +3,13 @@
 One process, one worker thread per page load, CPU rendering. Data flows one way:
 
 ```
-load.rs   fetch main HTML (manual redirects, cookies) -> dom.rs parse
-          -> CSS/JS/images fetched in parallel (same-site cookies only)
+load.rs   read local HTML -> dom.rs parse
+          -> local CSS/JS/images decoded in parallel
           -> js.rs  QuickJS runs scripts + timers (virtual time, 4 s CPU budget), DOM read back
           -> render.rs + css.rs  cascade -> flat Item stream (words, boxes, tables, floats, flex, abs, inline-blocks)
           live pages: js.rs session thread (QuickJS stays alive) <-> UI events; DOM changes -> builder thread -> new Page
 main.rs   UI thread: layout.rs (Item stream -> Placed text/pictures/controls + background Rects) -> paint (gfx.rs)
-snap.rs   headless paint of the same pipeline for regression tests and timing
+snap.rs   local PNG and PDF export using the same painting pipeline
 ```
 
 ## Modules
@@ -22,9 +22,9 @@ snap.rs   headless paint of the same pipeline for regression tests and timing
 | `gfx.rs` | Fonts (fontdue for the main faces, ttf-parser outlines for coverage fallbacks), glyph cache, fill/blend/gradient/image/text/field painting |
 | `js.rs` + `prelude.js` | QuickJS runtime and the JS-side DOM/BOM; natives for fetch, cookies, localStorage |
 | `store.rs` | Cookie jar (RFC 6265 subset) and per-origin localStorage, persisted under the data dir |
-| `load.rs` | Network pipeline, redirects, charset decoding, image decode |
-| `snap.rs` | `--snap`, `--pdf`, `--corpus`, `--bench` command-line modes; PDF writer |
-| `browse.rs` | Find-in-page, text selection, hit-testing, node boxes for JS (window-independent, unit-tested) |
+| `load.rs` | Local page pipeline, charset decoding, image decode; remote requests fail |
+| `snap.rs` | `--snap` and `--pdf` exports; PDF writer |
+| `browse.rs` | Find-in-page, text selection, hit-testing, node boxes for JS |
 
 ## Decisions
 - **Item stream, not a box tree.** Layout walks a flat list with Box/BoxEnd markers; floats, inline-blocks, absolutes and flex items are nested item lists laid out by recursive `block()` calls. Cheap and fast, but vertical padding/margins are folded into `Break` gaps, so `height`, vertical padding backgrounds and margin collapsing are approximate. Re-evaluate at the M3 checkpoint (Taffy/Stylo vs. own engine).
@@ -46,11 +46,9 @@ snap.rs   headless paint of the same pipeline for regression tests and timing
 - **Text**: UAX #14 splits words into pieces (`render::split_cjk`); a piece that ends in a soft hyphen gets a visible hyphen only when the line breaks after it. `layout::bidi_reorder` runs UAX #9 on the words of a line and reorders them; fallback fonts are read once as bytes and outlined per glyph.
 - **Windows build tip**: use a short `CARGO_TARGET_DIR` (long paths break the linker).
 
-## Testing
-- `cargo test` — unit tests next to the code (cascade, layout, cookies, JS, forms).
-- `chrome-rs --corpus corpus [--bless] [--budget PCT]` — renders `corpus/*.html` offline to `corpus/out/*.png` and compares with `corpus/golden/*.png` (default budget 0.5 % differing pixels). Goldens depend on system fonts: bless once per machine.
-- `chrome-rs --snap page.html out.png [width]` — one page to PNG.
-- `chrome-rs --bench corpus [runs]` — median build / layout / paint milliseconds per page.
-- `chrome-rs --save corpus/real corpus/urls.txt [--force]` — loads each URL once over the network (cookies go to a scratch directory) and archives every GET response under `corpus/real/NNN-name/` (`load::set_archive`: `index.tsv` plus one `.bin` per response). `--corpus` replays these archives through the normal loader, never touching the network, and compares with `corpus/real/golden/`. While replaying, `Math.random` is a fixed generator. The archives are git-ignored.
-- `corpus/urls.txt` — the URLs of the real-page corpus.
-- `CHROME_RS_TIMING=1` prints load-phase timings; `CHROME_RS_DEBUG=1` prints the first laid-out items.
+## Local exports
+
+- `chrome-rs --snap page.html out.png [width]` exports a local page to PNG.
+- `chrome-rs --pdf page.html out.pdf` exports a local page to PDF.
+- Unit tests, self-test commands, archived-page replay and regression/benchmark commands have been removed in this fork.
+- The experimental browser is excluded from the installer and is not build-verified here; see the root README.

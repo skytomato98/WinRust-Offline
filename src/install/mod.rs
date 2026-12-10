@@ -81,31 +81,15 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
-/// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
-/// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
-/// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
-pub(crate) fn disk_payload() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let d = exe.parent()?;
-    [Some(d.join("payload")), d.ends_with(r"target\release").then(|| d.join(r"..\..\payload"))].into_iter().flatten().find(|p| p.is_dir())
-}
-
 /// Unpacks the `need`ed bundled plugins, runs `f` on them, deletes them. The folder is under Program Files (admin-only writable),
 /// not %TEMP%: a user-level process must not be able to swap an exe that is about to be installed as a SYSTEM task.
 pub(crate) fn with_payload<T>(need: &[&str], f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let d = program_files().join(format!("plugin-launcher-tmp-{}", std::process::id()));
     fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let disk = disk_payload();
     let unpack = |n: &&str| -> Result<(), String> {
         let bytes = PAYLOAD.iter().find(|(m, _)| m == n).ok_or(tf!("нет {n} в сборке", "{n} is missing from the build", ja: "{n} がビルドに含まれていません", pt: "{n} não está na compilação", zh: "构建中缺少 {n}"))?.1;
-        match disk.as_ref().map(|p| p.join(n)).filter(|p| p.is_file()) {
-            Some(src) => {
-                log(&tf!("{n}: из {}", "{n}: from {}", ja: "{n}: {} から", pt: "{n}: de {}", zh: "{n}：来自 {}", src.display()));
-                fs::copy(src, d.join(n)).map(|_| ())
-            }
-            None => fs::write(d.join(n), bytes),
-        }
-        .map_err(|e| tf!("распаковка {n}: {e}", "unpacking {n}: {e}", ja: "{n} を展開中: {e}", pt: "descompactando {n}: {e}", zh: "正在解压 {n}：{e}"))
+        fs::write(d.join(n), bytes)
+            .map_err(|e| tf!("распаковка {n}: {e}", "unpacking {n}: {e}", ja: "{n} を展開中: {e}", pt: "descompactando {n}: {e}", zh: "正在解压 {n}：{e}"))
     };
     let r = need.iter().try_for_each(unpack).and_then(|_| f(&d));
     let _ = fs::remove_dir_all(&d);

@@ -127,32 +127,3 @@ pub fn read_history(limit: usize) -> Vec<Vec<String>> {
     let t = fs::read_to_string(hist_path()).unwrap_or_default();
     t.lines().rev().take(limit).map(|l| l.split(';').map(str::to_string).collect()).filter(|r: &Vec<String>| r.len() >= 6).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_roundtrip() {
-        let mut s = Settings::default();
-        s.view = 3;
-        s.sort = 5;
-        s.theme = 1;
-        s.etw = true;
-        s.gpu_temp_always = true;
-        s.desc = false;
-        s.to_tray = true;
-        s.tray_asked = true;
-        s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2 });
-        assert_eq!(parse(&render(&s)), s);
-    }
-
-    #[test]
-    fn garbage_is_clamped_and_ignored() {
-        let s = parse("w=1\nh=99999\nx=-99999\nrule=bad\nnonsense\nview=abc");
-        assert_eq!(s.size, (640, 3000));
-        assert_eq!(s.pos.0, -200);
-        assert!(s.rules.is_empty());
-        assert_eq!(s.view, 0);
-    }
-}

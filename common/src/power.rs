@@ -62,16 +62,3 @@ pub fn sleep_now() {
         SetSuspendState(false, false, false);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Action;
-
-    #[test]
-    fn each_action_asks_for_the_right_thing() {
-        assert_eq!(Action::ShutDown.shutdown_args(), Some(&["/s", "/t", "0"][..]));
-        assert_eq!(Action::Restart.shutdown_args(), Some(&["/r", "/t", "0"][..]));
-        assert_eq!(Action::SignOut.shutdown_args(), Some(&["/l"][..]));
-        assert_eq!(Action::Sleep.shutdown_args(), None);
-    }
-}

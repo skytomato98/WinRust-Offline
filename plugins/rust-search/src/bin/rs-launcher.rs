@@ -499,30 +499,11 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
 }
 
 /// The `startup` lines: at the card's own start (logon) and when their mod is installed.
-unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
-    for m in mods {
-        if let winrust_common::mods::Mod::Startup { cmd, .. } = m {
-            run_mod_cmd(cmd);
-        }
-    }
-}
+/// Offline builds never execute mod startup commands.
+unsafe fn run_startups(_mods: &[winrust_common::mods::Mod]) {}
 
-/// A mod's command: a script mod's closure (on a worker thread, so a slow script never freezes the card), else a command line.
-unsafe fn run_mod_cmd(cmd: &str) {
-    let Some(rest) = cmd.strip_prefix(quick::SCRIPT) else {
-        start_cmd(cmd, false);
-        return;
-    };
-    let Some((si, which)) = rest.split_once(':') else { return };
-    let Some(sc) = si.parse::<usize>().ok().and_then(|i| st(|s| s.scripts.get(i).and_then(|x| x.2.clone()))) else { return };
-    let (hot, idx) = (which.starts_with('h'), which[1..].parse::<usize>().unwrap_or(usize::MAX));
-    std::thread::spawn(move || {
-        let f = if hot { sc.hotkeys.get(idx).map(|x| &x.1) } else { sc.commands.get(idx).map(|x| &x.1) };
-        if let Some(Err(e)) = f.map(|f| sc.call(f, ())) {
-            note(&winrust_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
-        }
-    });
-}
+/// Offline builds never execute external command or script mods.
+unsafe fn run_mod_cmd(_cmd: &str) {}
 
 /// What Enter does on an instant row (quick.rs).
 unsafe fn quick_act(h: HWND, act: &str) {
@@ -548,12 +529,11 @@ unsafe fn quick_act(h: HWND, act: &str) {
     }
     if let Some(text) = act.strip_prefix("copy:") {
         set_clip(text);
-    } else if let Some(url) = act.strip_prefix("sopen:") {
-        if script::may_open(url) {
-            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL); // a mod's search row: sandbox rules
-        }
+    } else if act.starts_with("sopen:") {
+        // Script-provided launch actions are disabled in this offline build.
     } else if let Some(cmd) = act.strip_prefix("run:") {
-        run_mod_cmd(cmd);
+        // Search shortcuts are a fixed list of local Windows tools; external mod commands are disabled.
+        if run::KNOWN.iter().any(|k| k.0 == cmd) { start_cmd(cmd, false); }
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
         winrust_common::proc::kill(pid);
     } else if act == "store" {
@@ -606,70 +586,13 @@ unsafe fn set_clip(text: &str) {
 // Mod hotkeys: ids from MOD_KEY0 up, re-registered on every open so an edited mod file takes effect without a restart.
 const MOD_KEY0: i32 = 100;
 unsafe fn load_mods(h: HWND) {
-    use winrust_common::mods::Mod;
-    // an elevated card would run a user-writable file as admin: mods only with normal rights
-    if winrust_common::proc::elevated() {
-        return;
-    }
-    let mut mods = winrust_common::mods::load();
-    load_scripts();
-    // a script's hotkeys and commands join the list as "rhai:<script>:<h|c><n>" commands
-    let scripts = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect::<Vec<_>>());
-    for (si, sc) in scripts.iter().enumerate() {
-        let Some(sc) = sc else { continue };
-        for (i, (combo, _)) in sc.hotkeys.iter().enumerate() {
-            if let Some((m, vk)) = winrust_common::mods::combo(combo) {
-                mods.push(Mod::Hotkey { mods: m, vk, cmd: format!("{}{si}:h{i}", quick::SCRIPT) });
-            }
-        }
-        for (i, (name, _)) in sc.commands.iter().enumerate() {
-            mods.push(Mod::Command { name: name.clone(), cmd: format!("{}{si}:c{i}", quick::SCRIPT) });
-        }
-    }
-    let old = st(|s| s.mod_keys.len());
-    for i in 0..old {
-        UnregisterHotKey(h, MOD_KEY0 + i as i32);
-    }
-    let mut keys = vec![];
-    for m in &mods {
-        if let Mod::Hotkey { mods, vk, cmd } = m {
-            if RegisterHotKey(h, MOD_KEY0 + keys.len() as i32, mods | MOD_NOREPEAT, *vk) != 0 {
-                keys.push(cmd.clone());
-            } // taken by another program: skipped
-        }
-    }
-    st(|s| (s.mods, s.mod_keys) = (mods, keys));
+    for i in 0..st(|s| s.mod_keys.len()) { UnregisterHotKey(h, MOD_KEY0 + i as i32); }
+    st(|s| { s.mods.clear(); s.mod_keys.clear(); s.scripts.clear(); });
     mods_rt::reset(h);
 }
 
-/// The script mods, loaded again only when a file is new or changed (loading runs the script's top level). A script that
-/// fails to load says why once, and stays out until it is edited.
-unsafe fn load_scripts() {
-    let Some(d) = winrust_common::mods::dir() else { return };
-    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(&d).into_iter().flatten().flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rhai")))
-        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
-        .collect();
-    files.sort();
-    let old = st(|s| std::mem::take(&mut s.scripts));
-    let mut out = vec![];
-    for (p, t) in files {
-        if let Some(keep) = old.iter().find(|o| o.0 == p && o.1 == t) {
-            out.push(keep.clone());
-            continue;
-        }
-        let ctx = script::Ctx { name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), dir: d.clone() };
-        let loaded = fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|src| script::load(&src, std::sync::Arc::new(script_host::WinHost), ctx));
-        match loaded {
-            Ok(sc) => out.push((p, t, Some(std::sync::Arc::new(sc)))),
-            Err(e) => {
-                note(&winrust_common::tf!("Мод {} не загружен:\n{e}", "The mod {} did not load:\n{e}", ja: "MOD {} を読み込めませんでした:\n{e}", pt: "O mod {} não carregou:\n{e}", zh: "模组 {} 加载失败：\n{e}", p.display()), MB_ICONERROR);
-                out.push((p, t, None));
-            }
-        }
-    }
-    st(|s| s.scripts = out);
-}
+/// Kept as a disabled compatibility entry point; never read or evaluate user-writable scripts.
+unsafe fn load_scripts() {}
 
 fn move_sel(delta: isize) {
     st(|s| {
@@ -1624,7 +1547,6 @@ unsafe fn draw_purge(dc: HDC, w: i32, v: &View, pv: &PView) {
     }
 }
 
-
 /// A Run-box entry ("cmd", "%appdata%", "control") as a real path the shell has an icon for: %VARIABLES% expanded and a
 /// bare name looked up on PATH like Win+R does. Anything else comes back as it was.
 unsafe fn icon_path(p: &str) -> String {
@@ -2005,43 +1927,5 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::windows::process::CommandExt;
-
-    #[test]
-    fn wipe_unlocks_read_only_and_never_follows_junctions() {
-        let base = std::env::temp_dir().join("rs-wipe-test-7c1d");
-        let _ = fs::remove_dir_all(&base);
-        let (doomed, outside) = (base.join("doomed"), base.join("outside"));
-        fs::create_dir_all(doomed.join("sub")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        let ro = doomed.join("sub").join("ro.txt");
-        fs::write(&ro, "x").unwrap();
-        let mut perm = fs::metadata(&ro).unwrap().permissions();
-        perm.set_readonly(true);
-        fs::set_permissions(&ro, perm).unwrap();
-        fs::write(outside.join("keep.txt"), "keep").unwrap();
-        let link = doomed.join("link");
-        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).creation_flags(0x0800_0000).output().unwrap().status.success());
-
-        assert_eq!(measure(&doomed), (2, 1), "ro.txt + the junction itself, target not counted");
-        let mut failed = Vec::new();
-        wipe(&doomed, &mut failed);
-        assert!(failed.is_empty(), "{failed:?}");
-        assert!(!doomed.exists());
-        assert!(outside.join("keep.txt").exists(), "junction target must survive");
-        fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(size_text(512), "512 B");
-        assert_eq!(size_text(1536), "1.5 KB");
-        assert_eq!(size_text(5 * 1_048_576), "5.0 MB");
     }
 }

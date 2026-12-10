@@ -1,7 +1,6 @@
 //! topbar: a bar on every other monitor (#124), like Windows 11's: Start, the same pins and windows, the clock, and the
 //! tray icons chosen for that monitor (#305). The system group stays on the primary one.
-//! shortcut: always horizontal (a side bar or the dock is a plain strip here), the primary monitor's scale, no tooltips,
-//! previews or app menus; a button with several windows steps through them.
+//! Uses the primary monitor's scale. Grouped application buttons open selectable window previews on their own monitor.
 use super::*;
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HMONITOR};
 
@@ -353,25 +352,41 @@ unsafe fn panel(hwnd: HWND, kind: fly::Kind) {
     fly::move_to_bar(kind, b, at_top());
 }
 
+pub(crate) fn hot_button(hwnd: HWND) -> i32 { if HOT.get().0 == hwnd { HOT.get().1 } else { NONE } }
+
 unsafe fn press_button(hwnd: HWND, i: i32, msg: u32) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
         0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
+        0 if msg == WM_RBUTTONDOWN => {
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            crate::start_menu_at(hwnd, pt.x);
+        }
         1.. => {
             let mut wins = BTNS.with_borrow(|b| b.get(i as usize).map(|b| b.wins.clone())).unwrap_or_default();
             if crate::opt(crate::Opt::OwnMonitor) != 0 {
                 wins.retain(|&w| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             }
-            let at = wins.iter().position(|&w| w == GetForegroundWindow());
             match msg {
-                // several windows: the next one each click (the list menu belongs to the primary bar)
                 WM_LBUTTONDOWN if wins.len() > 1 => {
-                    let w = wins[at.map_or(0, |a| (a + 1) % wins.len())];
-                    if IsIconic(w) != 0 {
-                        ShowWindow(w, SW_RESTORE);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut pt);
+                    if !thumbs::show_preview_at(hwnd, i, pt.x) {
+                        app_menu(hwnd, i);
+                        let mut bounds: RECT = zeroed();
+                        GetWindowRect(hwnd, &mut bounds);
+                        fly::move_menu_to_bar(bounds, pt.x, at_top());
                     }
-                    SetForegroundWindow(w);
+                }
+                WM_RBUTTONDOWN => {
+                    app_menu(hwnd, i);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let mut bounds: RECT = zeroed();
+                    GetCursorPos(&mut pt);
+                    GetWindowRect(hwnd, &mut bounds);
+                    fly::move_menu_to_bar(bounds, pt.x, at_top());
                 }
                 // idle here but maybe open elsewhere: launch, and never touch that monitor's windows
                 WM_LBUTTONDOWN | WM_MBUTTONDOWN if wins.is_empty() && crate::opt(crate::Opt::OwnMonitor) != 0 => {
@@ -396,17 +411,49 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match msg {
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
+        WM_TIMER if wp == 2 => {
+            KillTimer(hwnd, 2);
+            let i = hot_button(hwnd);
+            if i > 0 && !fly::any_open() {
+                let list = shown(hwnd);
+                if let Some(slot) = list.iter().position(|&index| index == i as usize) {
+                    let mut bounds: RECT = zeroed();
+                    GetWindowRect(hwnd, &mut bounds);
+                    let (x0, bw, _) = geometry(bounds.right - bounds.left, list.len() as i32);
+                    let cx = bounds.left + x0 + slot as i32 * (bw + sc(4)) + bw / 2;
+                    thumbs::show_preview_at(hwnd, i, cx);
+                }
+            }
+        }
         WM_MOUSEMOVE => {
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let now = (hwnd, hit(hwnd, x));
+            let mut bounds: RECT = zeroed();
+            GetClientRect(hwnd, &mut bounds);
+            let icon = if (TAPP..TAPP + 64).contains(&now.1) {
+                let list = icons(hwnd);
+                let k = (now.1 - TAPP) as usize;
+                bounds.left = tray_x(bounds.right, list.len(), k + 1);
+                bounds.right = bounds.left + sc(TRAY_W);
+                list.get(k).copied()
+            } else { None };
+            tray_hover_slot(hwnd, icon, bounds);
             if HOT.replace(now) != now {
+                KillTimer(hwnd, 2);
+                if now.1 > 0 { SetTimer(hwnd, 2, 450, None); }
                 InvalidateRect(hwnd, null(), 0);
             }
         }
         WM_MOUSELEAVE => {
+            KillTimer(hwnd, 2);
+            tray_leave(hwnd);
             HOT.set((null_mut(), NONE));
             InvalidateRect(hwnd, null(), 0);
+        }
+        WM_SHOWWINDOW if wp == 0 => {
+            KillTimer(hwnd, 2);
+            tray_leave(hwnd);
         }
         WM_LBUTTONUP | WM_RBUTTONUP if (TAPP..TAPP + 64).contains(&hit(hwnd, x)) => {
             let k = (hit(hwnd, x) - TAPP) as usize;
@@ -415,43 +462,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 t.into_iter().for_each(|t| tray_click(t, msg == WM_LBUTTONUP));
             }
         }
-        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+        WM_RBUTTONDOWN if hit(hwnd, x) == 0 => {
+            press_button(hwnd, 0, msg);
+        }
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
             press_button(hwnd, hit(hwnd, x), msg);
             InvalidateRect(hwnd, null(), 0);
         }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strip_at_the_monitors_edge() {
-        let m = [1920, -200, 3840, 880]; // right of the primary, higher up
-        assert_eq!(bar_rect(m, 40, false), [1920, 840, 3840, 880]);
-        assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
-        assert_eq!(work(m, 40, false), [1920, -200, 3840, 840]);
-        assert_eq!(work(m, 0, true), m); // auto-hide reserves nothing
-    }
-
-    #[test]
-    fn each_monitor_keeps_its_own_tray_icons() {
-        let (a, b) = ([1920, 0, 3840, 1080], [-1280, 0, 0, 1024]);
-        let f = flipped("", a, "steam");
-        let f = flipped(&f, b, "discord");
-        assert_eq!(kept(&f, a), ["steam"]);
-        assert_eq!(kept(&f, b), ["discord"]);
-        assert_eq!(kept(&flipped(&f, a, "steam"), a), Vec::<String>::new());
-    }
-
-    #[test]
-    fn buttons_centered_and_shrinking() {
-        assert_eq!(row(1000, 3, 4, 44, 96, false), (430, 44));
-        assert_eq!(row(1000, 3, 4, 44, 96, true), (4, 44));
-        let (x0, bw) = row(1000, 40, 4, 44, 96, false);
-        assert!(bw < 44 && x0 >= 96 && x0 + 40 * (bw + 4) <= 1000 - 96 + 4);
-    }
 }

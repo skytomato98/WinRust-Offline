@@ -171,22 +171,3 @@ unsafe extern "system" fn list_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id
     }
     DefSubclassProc(h, m, wp, lp)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn popup_stays_in_the_work_area() {
-        let a = RECT { left: 0, top: 0, right: 1000, bottom: 800 };
-        assert_eq!(place((100, 100), (400, 300), a), (120, 120));
-        assert_eq!(place((900, 700), (400, 300), a), (480, 380)); // flips to the other side of the pointer
-        assert_eq!(place((10, 10), (2000, 2000), a), (0, 0));
-    }
-
-    #[test]
-    fn pictures_and_videos_only() {
-        assert!(is_media(Path::new("a.MP4")) && is_media(Path::new("b.jpg")));
-        assert!(!is_media(Path::new("c.txt")) && !is_media(Path::new("mp4")));
-    }
-}

@@ -87,38 +87,3 @@ fn write(dom: &Dom, id: usize, root: bool, out: &mut String) {
     for &k in &n.kids { write(dom, k, false, out); }
     out.push_str(&format!("</{tag}>"));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dom::parse;
-
-    #[test]
-    fn renders_shapes_with_alpha() {
-        let im = render("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='10' height='10' fill='#ff0000'/></svg>").unwrap();
-        assert_eq!((im.w, im.h), (20, 10));
-        assert_eq!(&im.px[..4], &[255, 0, 0, 255]); // left half red
-        assert_eq!(im.px[(19) * 4 + 3], 0); // right half transparent
-    }
-
-
-    #[test]
-    fn use_pulls_in_a_sprite_symbol_from_elsewhere_in_the_page() {
-        let d = parse("<svg style='display:none'><symbol id=dot viewBox='0 0 2 2'><rect width=2 height=2 fill=#00f /></symbol></svg><p><svg width=8 height=8><use href='#dot' width=8 height=8 /></svg></p>", true);
-        let svgs: Vec<usize> = d.descendants().into_iter().filter(|&i| d.nodes[i].tag == "svg").collect();
-        let m = to_markup(&d, svgs[1]);
-        assert!(m.contains("<defs><symbol id=\"dot\""), "{m}");
-        let im = render(&m).unwrap();
-        assert_eq!(&im.px[..4], &[0, 0, 255, 255], "the symbol is drawn");
-    }
-    #[test]
-    fn inline_svg_keeps_case_sensitive_names() {
-        let d = parse("<p><svg viewBox='0 0 4 4' width=8 height=8><defs><linearGradient id=g><stop offset=0 stop-color=#00f /></linearGradient></defs><circle cx=2 cy=2 r=2 fill=url(#g) /></svg></p>", true);
-        let id = d.find("svg").unwrap();
-        let m = to_markup(&d, id);
-        assert!(m.contains("viewBox=") && m.contains("<linearGradient"), "{m}");
-        let im = render(&m).unwrap();
-        assert_eq!((im.w, im.h), (8, 8));
-        assert!(im.px.chunks(4).any(|p| p[3] == 255)); // circle drawn
-    }
-}

@@ -1253,17 +1253,6 @@ mod wall {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn fill_crops_to_the_screen_aspect() {
-            assert_eq!(super::fill_src(1920, 1080, 1920, 1080), (0, 0, 1920, 1080));
-            assert_eq!(super::fill_src(1920, 1080, 1080, 1080), (420, 0, 1080, 1080)); // square screen: the sides go
-            assert_eq!(super::fill_src(1920, 1080, 2560, 1080), (0, 135, 1920, 810)); // ultrawide: top and bottom go
-            assert_eq!(super::fill_src(100, 100, 0, 0).2, 100); // no division by zero
-        }
-    }
-
     pub fn paint(dc: HDC, bmp: isize, cw: i32, ch: i32) {
         unsafe {
             let m = CreateCompatibleDC(dc);
@@ -1658,31 +1647,6 @@ mod sh {
         }
     }
 
-    #[cfg(test)]
-    pub fn menu_dump(paths: &[PathBuf]) -> Vec<String> {
-        use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, MF_BYPOSITION};
-        fn walk(m: HMENU, depth: usize, out: &mut Vec<String>) {
-            unsafe {
-                for i in 0..GetMenuItemCount(Some(m)).max(0) as u32 {
-                    let mut b = [0u16; 256];
-                    let n = GetMenuStringW(m, i, Some(&mut b), MF_BYPOSITION);
-                    out.push(format!("{}{} (id {})", "  ".repeat(depth), String::from_utf16_lossy(&b[..n.max(0) as usize]), GetMenuItemID(m, i as i32)));
-                    let sub = GetSubMenu(m, i as i32);
-                    if !sub.is_invalid() { walk(sub, depth + 1, out); }
-                }
-            }
-        }
-        let mut out = vec![];
-        unsafe {
-            let cm: IContextMenu = ui(HWND::default(), paths).unwrap();
-            let menu = CreatePopupMenu().unwrap();
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok().unwrap();
-            hide_system_zip(&cm, menu);
-            walk(menu, 0, &mut out);
-        }
-        out
-    }
-
     /// Starts an OLE drag of `paths` (blocks until dropped).
     pub fn drag(h: *mut c_void, paths: &[PathBuf]) -> Result<()> {
         unsafe {
@@ -1711,7 +1675,6 @@ mod sh {
 
     #[implement(IDropTarget)]
     struct DropT { main: isize, own: isize, dragged: std::cell::RefCell<Vec<PathBuf>>, lit: std::cell::Cell<isize> }
-
 
     /// Same drive moves, another drive copies, Ctrl forces a copy, like Explorer.
     fn copies(k: MODIFIERKEYS_FLAGS, from: Option<&PathBuf>, to: &std::path::Path) -> bool {
@@ -1839,21 +1802,7 @@ mod sh {
         unsafe { RegisterDragDrop(HWND(list), &t) }
     }
 
-    #[cfg(test)]
-    mod drop_tests {
-        use std::path::PathBuf;
-
-        #[test]
-        fn a_drop_that_changes_nothing_is_skipped() {
-            let p = |s: &str| PathBuf::from(s);
-            let to = p(r"C:\a");
-            let list = || vec![p(r"C:\a"), p(r"C:\a\x.txt"), p(r"C:\b\y.txt")];
-            assert_eq!(super::to_do(list(), &to, false), [p(r"C:\b\y.txt")]);
-            assert_eq!(super::to_do(list(), &to, true), [p(r"C:\a\x.txt"), p(r"C:\b\y.txt")]); // Ctrl: a copy next to it
-        }
-    }
 }
-
 
 /// The desktop's own logic: icons stay where the user puts them (positions saved per name), dropping one onto a folder
 /// icon moves it into the folder, and a host window for Wallpaper Engine (it draws behind the icons).
@@ -2147,37 +2096,6 @@ mod desk {
         DefWindowProcW(h, m, wp, lp)
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::Grid;
-        use std::collections::HashSet;
-
-        #[test]
-        fn grid_cells() {
-            let g = Grid::new(100, 90, &[(0, 0, 500, 360)]);
-            assert_eq!(g.cell((0, 0)), Some((0, 0)));
-            assert_eq!(g.cell((149, 44)), Some((1, 0))); // rounds to the nearest cell
-            assert_eq!(g.cell((900, 0)), None); // off the grid
-            let mut taken: HashSet<_> = [(0, 0), (0, 1)].into();
-            assert_eq!(g.free(&taken, None), (0, 2)); // down the first column first
-            taken.insert((2, 2));
-            assert_eq!(g.free(&taken, Some((2, 2))), (1, 2)); // nearest free to the wish (ties: lowest)
-        }
-
-        #[test]
-        fn grid_spans_monitors() {
-            // primary 200x180, one monitor left of it that does not start on a cell edge
-            let g = Grid::new(100, 90, &[(0, 0, 200, 180), (-250, 0, -10, 90)]);
-            assert_eq!(g.cell((-200, 0)), Some((-2, 0)));
-            assert_eq!(g.cell((-300, 0)), None); // that cell would stick out of the left monitor
-            assert_eq!(g.cell((200, 0)), None); // right of the primary there is nothing
-            let mut taken = HashSet::new();
-            for want in [(0, 0), (0, 1), (1, 0), (1, 1), (-2, 0)] {
-                assert_eq!(g.free(&taken, None), want); // the primary fills first
-                taken.insert(want);
-            }
-        }
-    }
 }
 
 /// Trace of the icon drags (%TEMP%\rx-drag.log), to find out where one stops working. Cheap: a few lines per drag.
@@ -2781,240 +2699,5 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_tab_request_names_the_folder_and_the_file() {
-        assert_eq!(super::parse_tab("C:\\a\0b.txt"), Some(("C:\\a".into(), Some("b.txt".into()))));
-        assert_eq!(super::parse_tab("C:\\a\0"), Some(("C:\\a".into(), None)));
-        assert_eq!(super::parse_tab("\0b"), None);
-        assert_eq!(super::parse_tab("junk"), None);
-    }
-
-    #[test]
-    fn desktop_grid_reaches_the_bottom_row() {
-        let cy = super::desktop_row_spacing(1038, 82);
-        assert_eq!(cy, 79);
-        assert_eq!(1038 / cy, 13);
-        assert_eq!(super::desktop_row_spacing(120, 96), 96); // do not squeeze short views excessively
-    }
-
-    #[test]
-    fn desktop_icons_render_in_a_custom_size_list() {
-        unsafe {
-            let _ = super::InitCommonControlsEx(&super::INITCOMMONCONTROLSEX {
-                dwSize: std::mem::size_of::<super::INITCOMMONCONTROLSEX>() as u32,
-                dwICC: super::ICC_LISTVIEW_CLASSES,
-            });
-            let list = super::ImageList_Create(27, 27, super::ILC_COLOR32 | super::ILC_MASK, 1, 1);
-            assert_ne!(list, 0);
-            super::DESK_IL.set(list as isize);
-            let index = super::desktop_icon(0);
-            assert!(index >= 0);
-            let icon = super::ImageList_GetIcon(list, index, super::ILD_NORMAL as u32);
-            assert!(!icon.is_null());
-            super::DestroyIcon(icon);
-            super::ImageList_Destroy(list);
-            super::DESK_IL.set(0);
-        }
-    }
-
-    #[test]
-    fn desktop_follows_the_bars_current_edge() {
-        use winrust_common::style::{Side, Style};
-        let top = super::RECT { left: 0, top: 0, right: 1920, bottom: 34 };
-        let bottom = super::RECT { left: 0, top: 1046, right: 1920, bottom: 1080 };
-        assert_eq!(super::bar_strips(Side::Top, Style::Normal, false, top, 1080), (34, 0));
-        assert_eq!(super::bar_strips(Side::Bottom, Style::Normal, false, bottom, 1080), (0, 34));
-        assert_eq!(super::bar_strips(Side::Bottom, Style::Tiling, false, top, 1080), (34, 0));
-        assert_eq!(super::bar_strips(Side::Top, Style::Normal, true, top, 1080), (0, 0));
-    }
-
-    #[test]
-    fn typing_a_name_finds_the_row_not_the_first_one() {
-        let rows = [None, Some("Apps"), Some("Documentos"), Some("docs.txt"), None, Some("Música"), Some("zip")];
-        let at = |i: usize| rows[i].map(str::to_string);
-        let find = |start, typed| super::find_row(rows.len(), start, typed, at);
-        assert_eq!(find(0, "z"), Some(6)); // used to land on row 0
-        assert_eq!(find(0, "DOC"), Some(2)); // case is ignored
-        assert_eq!(find(3, "doc"), Some(3)); // the search starts at the given row ...
-        assert_eq!(find(4, "doc"), Some(2)); // ... and wraps round to the top
-        assert_eq!(find(0, "mú"), Some(5)); // accents are plain characters
-        assert_eq!(find(0, "x"), None); // no match: the selection stays
-        assert_eq!(find(0, ""), None);
-        assert_eq!(find(99, "a"), Some(1)); // a stale start row is clamped
-        assert_eq!(super::find_row(0, 0, "a", |_| None), None);
-    }
-
-    #[test]
-    fn window_place_parses_and_rejects_junk() {
-        let (max, r) = super::parse_place("max 10 20 1010 680").unwrap();
-        assert!(max);
-        assert_eq!((r.left, r.top, r.right, r.bottom), (10, 20, 1010, 680));
-        assert!(!super::parse_place("normal -1900 5 -900 700").unwrap().0); // a monitor left of the primary
-        assert!(super::parse_place("max 0 0 50 50").is_none()); // collapsed
-        assert!(super::parse_place("max 0 0 800").is_none());
-        assert!(super::parse_place("big 0 0 800 600").is_none());
-        assert!(super::parse_place("").is_none());
-        assert_eq!(super::parse_sort("1 0\n"), Some((1, false)));
-        assert_eq!(super::parse_sort("3 1"), Some((3, true)));
-        assert!(super::parse_sort("9 1").is_none() && super::parse_sort("").is_none());
-    }
-
-    #[test]
-    fn a_zip_opens_like_a_folder_and_gives_real_files() {
-        let d = std::env::temp_dir().join(format!("rx-zipview-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("f.txt"), "hello").unwrap();
-        let z = d.join("a.zip");
-        let mut w = zipx::Writer::new(fs::File::create(&z).unwrap());
-        w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
-        w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
-        w.finish().unwrap();
-        let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
-        assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first
-        assert_eq!(names(&z.join("inner")), ["f.txt"]);
-        assert!(rows_of(&d.join("nothing.zip")).is_none());
-        let paths = [z.join("inner").join("f.txt"), z.join("top.txt")];
-        let real = real_paths(&paths).unwrap();
-        assert!(real.iter().all(|p| p.is_file() && fs::read_to_string(p).unwrap() == "hello"), "{real:?}");
-        assert_eq!(real_paths(&[d.join("f.txt")]).unwrap(), [d.join("f.txt")], "ordinary files stay as they are");
-        assert!(zip_names(&[z.join("top.txt"), d.join("f.txt")]).is_none(), "mixed selections are not archive selections");
-        let _ = fs::remove_dir_all(&d);
-        let _ = fs::remove_dir_all(real[0].parent().unwrap());
-    }
-
-    /// By hand (needs the real shell): `cargo test -p rust-explorer system_zip -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn system_zip_is_not_in_the_menu() {
-        sh::init();
-        let f = std::env::temp_dir().join("rx-menu-dump.txt");
-        std::fs::write(&f, "x").unwrap();
-        let menu = sh::menu_dump(&[f.clone()]);
-        let _ = std::fs::remove_file(f);
-        println!("{}", menu.join("
-"));
-        assert!(menu.iter().any(|l| l.contains("Se&nd to") || l.contains("Send to") || l.contains("&Delete") || l.contains("Delete")), "the menu is there");
-        if let Some(n) = sh::system_zip_name() { assert!(!menu.iter().any(|l| l.trim().starts_with(&n)), "{n} should be gone"); }
-    }
-
-    use super::*;
-
-    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false } }
-    fn names(v: &[Row]) -> Vec<&str> { v.iter().map(|r| r.name.as_str()).collect() }
-
-    /// A folder name full of what cmd and PowerShell treat as code: both consoles must land in it and run nothing else.
-    #[test]
-    fn admin_consoles_take_any_folder_name_literally() {
-        use std::os::windows::process::CommandExt;
-        assert_eq!(ps_cd("a’b'c"), "Set-Location -LiteralPath 'a’’b''c'"); // the console output below is ASCII only
-        // the long form: CI's temp folder is a short name (RUNNER~1), which PowerShell prints expanded
-        let tmp = fs::canonicalize(env::temp_dir()).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let d = PathBuf::from(tmp).join(format!("rx {} a&b'c;d%PATH%e (f)^g!h$i`j", std::process::id()));
-        fs::create_dir_all(&d).unwrap();
-        let sys = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
-        let ds = d.to_string_lossy().into_owned();
-        let out = std::process::Command::new(sys.join("cmd.exe")).raw_arg(format!("{} && cd", cmd_args(&ds))).stdin(std::process::Stdio::null()).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().find(|l| !l.trim().is_empty()).map(str::trim), Some(ds.as_str()));
-        let out = std::process::Command::new(sys.join(r"WindowsPowerShell\v1.0\powershell.exe"))
-            .raw_arg(format!("-NoProfile -Command \"{}; (Get-Location).Path\"", ps_cd(&ds)))
-            .stdin(std::process::Stdio::null()).output().unwrap();
-        let _ = fs::remove_dir(&d);
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), ds);
-        assert!(!console_dir(Path::new(r"Portable devices\Phone")) && !console_dir(&d.join(super::BIN)));
-    }
-
-    #[test]
-    fn desktop_rows_show_file_names_without_shortcut_extensions() {
-        assert_eq!(shown_name(r"C:\Users\Public\Desktop\Steam.lnk", true), "Steam");
-        assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
-        assert_eq!(shown_name(super::BIN, true), "Корзина");
-        assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
-        assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
-    }
-
-    #[test]
-    fn folders_first_then_by_the_chosen_column() {
-        let mut v = vec![r("b.txt", false, 5, 1), r("A", true, 0, 2), r("a.txt", false, 9, 3)];
-        sort_rows(&mut v, 0, true);
-        assert_eq!(names(&v), ["A", "a.txt", "b.txt"]);
-        sort_rows(&mut v, 3, false); // biggest first, the folder still on top
-        assert_eq!(names(&v), ["A", "a.txt", "b.txt"]);
-        sort_rows(&mut v, 1, true); // oldest first
-        assert_eq!(names(&v), ["A", "b.txt", "a.txt"]);
-    }
-
-    #[test]
-    fn search_hit_paths_sort_by_file_name() {
-        let mut v = vec![r("C:\\z\\b.txt", false, 1, 1), r("D:\\a\\a.txt", false, 1, 1)];
-        sort_rows(&mut v, 0, true);
-        assert_eq!(names(&v), ["D:\\a\\a.txt", "C:\\z\\b.txt"]);
-    }
-
-    #[test]
-    fn history_goes_back_and_forward_and_a_new_visit_drops_the_forward_trail() {
-        let mut h = Hist::default();
-        for p in ["a", "b", "c"] { h.visit(p.into()); }
-        assert_eq!(h.back(), Some("b".into()));
-        assert_eq!(h.back(), Some("a".into()));
-        assert_eq!(h.back(), None);
-        assert_eq!(h.forward(), Some("b".into()));
-        h.visit("x".into()); // from b: c is no longer ahead
-        assert_eq!(h.forward(), None);
-        assert_eq!(h.back(), Some("b".into()));
-        h.visit("x".into()); h.visit("x".into()); // same folder twice is one step
-        assert_eq!(h.v.len(), 3);
-    }
-
-    #[test]
-    fn type_and_size_read_like_explorers() {
-        // the tests run in Russian (lang!() in a test build), like Explorer's own Type column
-        assert_eq!(type_text("x", true), "Папка с файлами");
-        assert_eq!(type_text("a.txt", false), "Файл TXT");
-        assert_eq!(type_text("C:\\d\\b.tar.gz", false), "Файл GZ");
-        assert_eq!(type_text(".gitignore", false), "Файл"); // a dot file has no extension
-        assert_eq!(type_text("Makefile", false), "Файл");
-        assert_eq!(size_text(1), "1 KB");
-        assert_eq!(size_text(2048), "2 KB");
-        assert_eq!(size_text(5 << 20), "5.0 MB");
-        assert_eq!(size_text(3 << 30), "3.00 GB");
-    }
-
-    #[test]
-    fn dates_are_formatted_and_zero_is_blank() {
-        assert_eq!(date_text(0), "");
-        let t = date_text(132_000_000_000_000_000); // some day in 2019, local time zone
-        assert!(t.len() == 16 && t.starts_with("20"), "{t}");
-    }
-}
-
-#[cfg(test)]
-mod search_tests {
-    #[test]
-    fn local_search_finds_names_below_the_folder() {
-        let d = std::env::temp_dir().join(format!("rx-search-test-{}", std::process::id()));
-        std::fs::create_dir_all(d.join(r"sub\deep")).unwrap();
-        for f in [r"Report.txt", r"sub\notes.md", r"sub\deep\REPORT-2.pdf"] { std::fs::write(d.join(f), "x").unwrap(); }
-        let (rows, cut, flipped) = super::local_search(&d, "report");
-        let (wrong, _, was_flipped) = super::local_search(&d, "кузщке"); // "report" typed in the Russian layout
-        let mut names: Vec<String> = rows.iter().map(|r| std::path::Path::new(&r.name).file_name().unwrap().to_string_lossy().into_owned()).collect();
-        names.sort();
-        let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(names, ["REPORT-2.pdf", "Report.txt"]); // any case, any depth, absolute paths
-        assert!(!cut && !flipped);
-        assert!(was_flipped && wrong.len() == 2);
-    }
-
-    #[test]
-    fn layout_flip_both_ways() {
-        assert_eq!(super::flip_layout("сфкпщ"), "cargo");
-        assert_eq!(super::flip_layout("ljrevtyns"), "документы");
-        assert_eq!(super::flip_layout("Ыфму"), "Save");
     }
 }

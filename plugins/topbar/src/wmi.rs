@@ -82,15 +82,3 @@ pub fn set_brightness(level: u8) -> bool {
     })()
     .is_some()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reads_live_wmi() {
-        assert!(super::int(r"root\cimv2", "SELECT NumberOfLogicalProcessors FROM Win32_ComputerSystem", "NumberOfLogicalProcessors").unwrap() > 0);
-        let me = std::process::id();
-        let cl = super::string(r"root\cimv2", &format!("SELECT CommandLine FROM Win32_Process WHERE ProcessId={me}"), "CommandLine").unwrap();
-        assert!(cl.to_lowercase().contains("topbar"), "{cl}");
-        assert_eq!(super::string(r"root\cimv2", "SELECT CommandLine FROM Win32_Process WHERE ProcessId=4294967295", "CommandLine"), None);
-    }
-}

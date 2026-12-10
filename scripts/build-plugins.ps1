@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 function Build([string]$dir, [string[]]$a) {
     Push-Location $dir
-    try { cargo build --release @a; if ($LASTEXITCODE) { throw "cargo build failed in $dir" } } finally { Pop-Location }
+    try { cargo build --release --locked --offline @a; if ($LASTEXITCODE) { throw "cargo build failed in $dir" } } finally { Pop-Location }
 }
 Build $root '--workspace', '--exclude', 'plugin-launcher' # the launcher embeds payload\, so it is built after the copy
 Build "$root\plugins\rust-search" @()                     # outside the workspace (needs panic = unwind, see Cargo.toml)

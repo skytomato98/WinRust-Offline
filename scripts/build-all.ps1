@@ -5,5 +5,5 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 & "$PSScriptRoot\build-plugins.ps1"
 Push-Location $root
-try { cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher build failed' } } finally { Pop-Location }
+try { cargo build --release --locked --offline -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher build failed' } } finally { Pop-Location }
 Write-Host "done: $root\target\release\plugin-launcher.exe"

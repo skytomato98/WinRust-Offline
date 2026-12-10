@@ -1,30 +1,13 @@
 //! topbar: status (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
-pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
-    EP.with_borrow_mut(|e| {
-        if e.is_none() {
-            *e = (|| -> windows::core::Result<IAudioEndpointVolume> {
-                let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
-            })()
-            .ok();
-        }
-        e.clone()
-    })
-}
-
 pub(crate) unsafe fn read_volume() {
-    let v = endpoint().and_then(|e| Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())));
-    if v.is_none() {
-        EP.set(None); // device changed: look the endpoint up again next time
-    }
+    let v = crate::audio::endpoint().and_then(|e| unsafe { Some(((e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as i32, e.GetMute().ok()?.as_bool())) });
     VOL.set(v.unwrap_or((-1, false)));
 }
 
 pub(crate) unsafe fn set_volume(v: i32) {
-    EP.set(None); // the default device may have changed since (headphones): set the one that plays now
-    if let Some(e) = endpoint() {
+    if let Some(e) = crate::audio::endpoint() {
         let _ = e.SetMasterVolumeLevelScalar(v.clamp(0, 100) as f32 / 100.0, null());
         let _ = e.SetMute(v <= 0, null()); // some drivers still play at 0 (#340)
         read_volume();
@@ -32,7 +15,8 @@ pub(crate) unsafe fn set_volume(v: i32) {
 }
 
 pub(crate) unsafe fn add_volume(delta: i32) {
-    if let Some(e) = endpoint() {
+    read_volume();
+    if let Some(e) = crate::audio::endpoint() {
         let v = (VOL.get().0.max(0) + delta).clamp(0, 100);
         let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, null());
         let _ = e.SetMute(v == 0, null());
@@ -41,7 +25,8 @@ pub(crate) unsafe fn add_volume(delta: i32) {
 }
 
 pub(crate) unsafe fn toggle_mute() {
-    if let Some(e) = endpoint() {
+    read_volume();
+    if let Some(e) = crate::audio::endpoint() {
         let _ = e.SetMute(!VOL.get().1, null());
         read_volume();
     }

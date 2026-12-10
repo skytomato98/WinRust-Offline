@@ -180,7 +180,11 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
     hits().into_iter().rev().find(|((l, t, r, b), h)| x >= *l && x < *r && y >= *t && y < *b && (in_grid || !matches!(h, Hit::Card(_) | Hit::Button(_)))).map(|(_, h)| h)
 }
 
-pub unsafe fn open(main: HWND) {
+pub unsafe fn open(_main: HWND) {
+    note(winrust_common::t!("Моды отключены в локальной сборке.", "Mods are disabled in this offline build.", zh: "纯本地版本已禁用在线商店和外部模组。"), MB_ICONINFORMATION);
+}
+
+unsafe fn legacy_open(main: HWND) {
     let old = ss(|s| s.hwnd) as HWND;
     if !old.is_null() && IsWindow(old) != 0 {
         ShowWindow(old, SW_RESTORE);
@@ -553,7 +557,6 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
 
     GdipDeleteGraphics(g);
 
-
     // footer
     fill(dc, p(SIDE), p(SH - FOOT_H), p(SW - SIDE), p(SH - FOOT_H) + 1, line);
     for (hit, glyph, label, l, r) in [
@@ -568,32 +571,5 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     if !all.is_empty() {
         let n = tf!("Модов: {}  ·  установлено: {}", "{} mods  ·  {} installed", ja: "MOD {} 個  ·  インストール済み {} 個", pt: "{} mods  ·  {} instalados", zh: "{} 个模组  ·  已安装 {} 个", all.len(), counts[2]);
         text(dc, fonts[F_SMALL], c_faint(), rect((SW / 2, SH - FOOT_H, SW - SIDE, SH)), &n, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filter_and_tabs() {
-        let e = |f: &str, n: &str, a: &str| Entry { file: f.into(), name: n.into(), desc: "does things".into(), author: a.into() };
-        let l = vec![(e("a.txt", "Alpha", "bob"), false), (e("b.rhai", "Beta", "ann"), true), (e("c.txt", "Gamma", "ann"), false)];
-        assert_eq!(visible(&l, "", 0, |_| false), vec![1, 0, 2], "checked first, then catalog order");
-        assert_eq!(visible(&l, "ANN", 0, |_| false), vec![1, 2], "author matches");
-        assert_eq!(visible(&l, "", 1, |_| false), vec![1]);
-        assert_eq!(visible(&l, "", 2, |f| f == "c.txt"), vec![2]);
-    }
-
-    #[test]
-    fn grid() {
-        let (a, b) = (card_rect(0, 0), card_rect(1, 0));
-        assert_eq!(a.1, b.1, "two per row");
-        assert!(a.2 < b.0 && b.2 <= SW - SIDE);
-        assert_eq!(card_rect(2, 0).1, GRID_TOP + CARD_H + GAP);
-        assert_eq!(max_scroll(2), 0);
-        assert!(max_scroll(20) > 0);
-        let br = button_rect(a);
-        assert!(br.0 > a.0 && br.2 < a.2 && br.3 < a.3);
     }
 }

@@ -28,7 +28,7 @@ pub enum Id {
     Vbs,
 }
 
-pub const ALL: [Id; 11] = [Id::Game, Id::Work, Id::MemNow, Id::MemAuto, Id::Shell, Id::Updaters, Id::Defender, Id::Ntfs, Id::Dns, Id::Background, Id::Vbs];
+pub const ALL: [Id; 9] = [Id::Game, Id::Work, Id::MemNow, Id::MemAuto, Id::Shell, Id::Updaters, Id::Ntfs, Id::Dns, Id::Background];
 
 impl Id {
     pub fn key(self) -> &'static str {
@@ -211,7 +211,7 @@ fn run(id: Id, on: bool, donors: &[u32]) -> Result<String, String> {
 /// Возвращает всё включённое здесь (удаление диспетчера). Синхронно; список ошибок.
 pub fn undo_all() -> Vec<String> {
     let mut errs = vec![];
-    for id in ALL {
+    for id in ALL.into_iter().chain([Id::Defender, Id::Vbs]) {
         let applied = match id {
             Id::Game => active_profile().is_some(),
             Id::Work | Id::MemNow => false, // один файл профиля на оба; очистка — разовое действие
@@ -409,37 +409,4 @@ fn shell_set(on: bool) -> Result<String, String> {
         n += 1;
     }
     Ok(if on { tf!("заблокировано процессов: {n}", "{n} processes blocked", ja: "{n} 個のプロセスをブロックしました", pt: "{n} processos bloqueados", zh: "已阻止 {n} 个进程") } else { tf!("разблокировано процессов: {n}", "{n} processes unblocked", ja: "{n} 個のプロセスのブロックを解除しました", pt: "{n} processos desbloqueados", zh: "已解除阻止 {n} 个进程") })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_file_round_trip() {
-        let t = "game\nsvc|wuauserv\nrun|\"C:\\Users\\a\\OneDrive.exe\" /background\nsvc|BITS\n";
-        let (id, svcs, runs) = parse_profile(t).unwrap();
-        assert_eq!(id, Id::Game);
-        assert_eq!(svcs, ["wuauserv", "BITS"]);
-        assert_eq!(runs, ["\"C:\\Users\\a\\OneDrive.exe\" /background"]);
-        assert_eq!(parse_profile("junk\n"), None);
-        assert_eq!(parse_profile(""), None);
-    }
-
-    #[test]
-    fn keys_round_trip_and_lists_are_lower_case() {
-        for id in ALL {
-            assert_eq!(Id::from_key(id.key()), Some(id));
-            assert!(!id.title().is_empty() && !id.desc().is_empty());
-        }
-        for (p, _) in GAME_PROCS.iter().chain(WORK_PROCS) {
-            assert_eq!(*p, p.to_lowercase(), "имена процессов сравниваются в нижнем регистре");
-        }
-        assert!(ours(r"C:\WINDOWS\System32\systray.exe") && !ours("cmd.exe /c exit"));
-    }
-
-    #[test]
-    fn needs_admin_without_it() {
-        assert!(matches!(state(Id::Game, false), State::Unavailable(_)));
-    }
 }

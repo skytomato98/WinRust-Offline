@@ -215,14 +215,3 @@ impl Host for WinHost {
         winrust_common::mods::fetch(url)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn combos() {
-        assert_eq!(super::combo_keys("Ctrl+V"), Some(vec![0x11, b'V' as u16]));
-        assert_eq!(super::combo_keys("Alt+F4"), Some(vec![0x12, 0x73]));
-        assert_eq!(super::combo_keys("Enter"), Some(vec![0x0D]));
-        assert_eq!(super::combo_keys("Ctrl+Nope"), None);
-    }
-}

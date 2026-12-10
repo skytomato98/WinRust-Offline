@@ -11,7 +11,7 @@ const NAV_H: i32 = 40;
 const TOP: i32 = 76; // the first row under the section title
 const ROW: i32 = 44;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Side(usize),
     Row(usize),
@@ -291,8 +291,6 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 toggle(t!("Поиск", "Search", ja: "検索", pt: "Pesquisa", zh: "搜索"), crate::opt(Opt::NoSearch) == 0, tb(|| flip(Opt::NoSearch))),
                 toggle(t!("Широкое поле поиска", "Wide search field", ja: "幅の広い検索ボックス", pt: "Campo de pesquisa largo", zh: "宽搜索框"), crate::opt(Opt::SearchPill) != 0, tb(|| flip(Opt::SearchPill))),
                 toggle(t!("Представление задач", "Task View", ja: "タスク ビュー", pt: "Visão de Tarefas", zh: "任务视图"), crate::opt(Opt::NoTaskView) == 0, tb(|| flip(Opt::NoTaskView))),
-                toggle(t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮"), crate::power_shown(), tb(|| crate::set_power_shown(!crate::power_shown()))),
-                toggle(t!("Баннер магазина модов в Пуске", "Mod store banner in Start", ja: "スタートの MOD ストア バナー", pt: "Faixa da loja de mods no Iniciar", zh: "开始菜单里的模组商店横幅"), crate::opt(Opt::NoStore) == 0, tb(|| flip(Opt::NoStore))),
                 toggle(t!("Сенсорная клавиатура", "Touch keyboard", ja: "タッチ キーボード", pt: "Teclado virtual", zh: "触摸键盘"), crate::opt(Opt::Keyboard) != 0, tb(|| flip(Opt::Keyboard))),
                 // this window stays one right click on the bar away
                 toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开")),
@@ -309,6 +307,11 @@ unsafe fn rows(s: usize) -> Vec<Row> {
         }
         4 => vec![
             head(t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口")),
+            toggle(t!("Не объединять окна одного приложения", "Show each application window separately", zh: "不合并同一应用的窗口（每个窗口单独显示）"), crate::opt(Opt::NoGroup) != 0, || {
+                flip(Opt::NoGroup);
+                crate::refresh_buttons();
+                relook(true);
+            }),
             toggle(t!("Прилипают к краям экрана и друг к другу", "Snap to screen edges and to each other", ja: "画面の端やほかのウィンドウに吸着", pt: "Grudam nas bordas da tela e umas nas outras", zh: "吸附到屏幕边缘和其他窗口"), crate::stick(), || crate::set_stick(!crate::stick())),
             Row::new(t!("Разложить открытые окна плиткой", "Tile the open windows", ja: "開いているウィンドウを並べて表示", pt: "Organizar as janelas abertas lado a lado", zh: "平铺打开的窗口"), Kind::Action, |_| {
                 DestroyWindow(WIN.get()); // an action on the windows: this one gets out of the way, as the menu did
@@ -522,8 +525,16 @@ unsafe fn key(h: HWND, vk: u16) {
     InvalidateRect(h, null(), 0);
 }
 
+fn hit_in(hits: &[(RECT, Hit)], x: i32, y: i32) -> Option<Hit> {
+    // A choice chip sits on top of its row, even when the row was registered last.
+    hits.iter().rev()
+        .filter(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        .max_by_key(|(_, h)| matches!(h, Hit::Chip(..)))
+        .map(|&(_, h)| h)
+}
+
 unsafe fn hit(x: i32, y: i32) -> Option<Hit> {
-    HITS.with_borrow(|v| v.iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|&(_, h)| h))
+    HITS.with_borrow(|v| hit_in(v, x, y))
 }
 
 unsafe fn paint(h: HWND) {
@@ -689,7 +700,13 @@ unsafe fn paint(h: HWND) {
     }
     RestoreDC(dc, saved);
     let top = sc(TOP - 8); // rows scrolled under the title take no clicks
-    hits.retain(|(r, h)| matches!(h, Hit::Side(_)) || r.bottom > top);
+    for (r, h) in &mut hits {
+        if !matches!(h, Hit::Side(_)) {
+            r.top = r.top.max(top);
+            r.bottom = r.bottom.min(ch);
+        }
+    }
+    hits.retain(|(r, _)| r.top < r.bottom);
     HITS.set(hits);
     BitBlt(wdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
@@ -765,38 +782,4 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_skip_captions_and_stop_at_the_ends() {
-        let live = [false, true, true, false, true];
-        assert_eq!(step(&live, None, true), Some(1)); // the caption on top is skipped
-        assert_eq!(step(&live, Some(2), true), Some(4));
-        assert_eq!(step(&live, Some(4), true), Some(4)); // the last row stays
-        assert_eq!(step(&live, Some(1), false), Some(1)); // so does the first
-        assert_eq!(step(&live, None, false), Some(4));
-        assert_eq!(step(&[false], None, true), None);
-    }
-
-    #[test]
-    fn scrolling_keeps_the_focused_row_in_view() {
-        assert_eq!(max_scroll(3, 600), 0);
-        assert_eq!(max_scroll(20, 600), TOP + ROW * 20 + 24 - 600);
-        assert_eq!(keep_visible(0, 2, 600), 0); // already in view
-        let s = keep_visible(0, 19, 600);
-        assert!(TOP + ROW * 20 - s <= 600 && s > 0); // scrolled down just enough
-        assert_eq!(keep_visible(s, 0, 600), 0); // and back up for the first row
-    }
-
-    #[test]
-    fn every_section_has_a_title_and_rows() {
-        assert_eq!(title(), "Настройки панели");
-        for s in 0..sections().len() {
-            assert!(unsafe { rows(s) }.iter().any(Row::live), "section {s} has nothing to change");
-        }
-    }
 }

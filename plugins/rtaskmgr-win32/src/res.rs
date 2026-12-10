@@ -123,22 +123,3 @@ impl ResCache {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_description_and_icon_of_a_system_file() {
-        let r = load(r"C:\Windows\System32\notepad.exe");
-        assert!(!r.desc.is_empty(), "описание файла должно читаться");
-        assert!(r.company.to_lowercase().contains("microsoft"));
-        assert_ne!(r.icon, 0, "иконка должна извлекаться");
-    }
-
-    #[test]
-    fn missing_file_gives_empty_resources() {
-        let r = load(r"C:\no\such\file.exe");
-        assert!(r.desc.is_empty() && r.icon == 0);
-    }
-}

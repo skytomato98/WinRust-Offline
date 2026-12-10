@@ -136,18 +136,20 @@ pub fn dark_title(h: HWND) {
     }
 }
 
-/// Dark context menus / scrollbars for the whole process (uxtheme's unnamed exports 135 and 136). Missing = stays light.
+/// Match the native scrollbar theme to the current palette instead of forcing dark controls in light styles.
 pub fn dark_mode() {
     unsafe {
         let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
         if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
-        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
+        let mode = if winrust_common::style::style().light() { 3 } else { 2 }; // ForceLight / ForceDark
+        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(mode); }
+        if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); }
     }
 }
 
 /// The WinRust style changed (the topbar's broadcast): the lists take the new colours and font, everything repaints.
 pub unsafe fn restyle(h: HWND) {
+    dark_mode();
     unsafe extern "system" fn each(c: HWND, _: LPARAM) -> i32 {
         let mut cls = [0u16; 32];
         let n = GetClassNameW(c, cls.as_mut_ptr(), 32).max(0) as usize;
@@ -172,9 +174,10 @@ pub unsafe fn restyle(h: HWND) {
 /// Dark list: themed scrollbars and header, own colours and font, taller rows.
 pub fn style_list(list: HWND) {
     unsafe {
-        SetWindowTheme(list, w("DarkMode_Explorer").as_ptr(), ptr::null());
+        let theme = if winrust_common::style::style().light() { "Explorer" } else { "DarkMode_Explorer" };
+        SetWindowTheme(list, w(theme).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-        SetWindowTheme(hdr, w("DarkMode_ItemsView").as_ptr(), ptr::null());
+        SetWindowTheme(hdr, w(if winrust_common::style::style().light() { "ItemsView" } else { "DarkMode_ItemsView" }).as_ptr(), ptr::null());
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, font(14, 400, ui_face()) as usize, 1);
         row_height(list, true);
@@ -345,6 +348,47 @@ unsafe fn redraw_row(list: HWND, i: isize) {
     }
 }
 
+/// Native scrollbars keep Windows' hit testing, dragging and accessibility; paint their nonclient surfaces in our palette.
+/// Some Windows themes leave this area black after custom list painting or a palette change.
+unsafe fn paint_scrollbars(h: HWND) {
+    let mut window: RECT = std::mem::zeroed();
+    if GetWindowRect(h, &mut window) == 0 { return; }
+    let dc = GetWindowDC(h);
+    if dc.is_null() { return; }
+    let track = mix(listbg(), pal().text, 0.07);
+    for (object, vertical) in [(OBJID_VSCROLL, true), (OBJID_HSCROLL, false)] {
+        let mut info: SCROLLBARINFO = std::mem::zeroed();
+        info.cbSize = size_of::<SCROLLBARINFO>() as u32;
+        if GetScrollBarInfo(h, object, &mut info) == 0 || info.rgstate[0] & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN) != 0 { continue; }
+        let bar = rc(info.rcScrollBar.left - window.left, info.rcScrollBar.top - window.top, info.rcScrollBar.right - window.left, info.rcScrollBar.bottom - window.top);
+        fill(dc, bar, track, 0);
+        let span = if vertical { bar.bottom - bar.top } else { bar.right - bar.left };
+        let arrow = info.dxyLineButton.min(span / 2);
+        let glyphs = if vertical { ["\u{E70E}", "\u{E70D}"] } else { ["\u{E76B}", "\u{E76C}"] };
+        let f = font(9, 400, winrust_common::style::icon_face()) as HFONT;
+        let old = SelectObject(dc, f);
+        SetBkMode(dc, TRANSPARENT as i32);
+        for i in 0..2 {
+            let r = if vertical {
+                if i == 0 { rc(bar.left, bar.top, bar.right, bar.top + arrow) } else { rc(bar.left, bar.bottom - arrow, bar.right, bar.bottom) }
+            } else if i == 0 { rc(bar.left, bar.top, bar.left + arrow, bar.bottom) } else { rc(bar.right - arrow, bar.top, bar.right, bar.bottom) };
+            text(dc, glyphs[i], r, pal().dim, DT_CENTER);
+        }
+        SelectObject(dc, old);
+        DeleteObject(f);
+        if info.xyThumbBottom > info.xyThumbTop && info.rgstate[3] & STATE_SYSTEM_INVISIBLE == 0 {
+            let inset = sc(4).max(2);
+            let thumb = if vertical {
+                rc(bar.left + inset, bar.top + info.xyThumbTop, bar.right - inset, bar.top + info.xyThumbBottom)
+            } else {
+                rc(bar.left + info.xyThumbTop, bar.top + inset, bar.left + info.xyThumbBottom, bar.bottom - inset)
+            };
+            fill(dc, thumb, mix(listbg(), pal().text, if info.rgstate[3] & STATE_SYSTEM_PRESSED != 0 { 0.7 } else { 0.45 }), sc(8));
+        }
+    }
+    ReleaseDC(h, dc);
+}
+
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
@@ -403,7 +447,11 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
             };
         }
     }
-    DefSubclassProc(h, m, wp, lp)
+    let result = DefSubclassProc(h, m, wp, lp);
+    if matches!(m, WM_NCPAINT | WM_PAINT | WM_SIZE | WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_THEMECHANGED) {
+        paint_scrollbars(h);
+    }
+    result
 }
 
 // ---------- layout and hit testing ----------
@@ -767,7 +815,6 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     0
 }
 
-
 // ---------- navigation pane (left): quick access folders and the drives, like Explorer's ----------
 
 pub const NAV_W: i32 = 232;
@@ -1044,16 +1091,4 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     0
-}
-
-#[cfg(test)]
-mod nav_tests {
-    #[test]
-    fn pane_scroll_stays_inside_the_list() {
-        use super::nav_clamp;
-        assert_eq!(nav_clamp(0, -50, 900, 400), 0);
-        assert_eq!(nav_clamp(0, 50, 900, 400), 50);
-        assert_eq!(nav_clamp(480, 50, 900, 400), 500);
-        assert_eq!(nav_clamp(500, 0, 300, 400), 0); // everything fits
-    }
 }

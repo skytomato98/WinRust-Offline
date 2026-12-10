@@ -28,7 +28,7 @@ use winit::{
 
 const TAB_H: f32 = 32.0;
 const BAR: f32 = 40.0;
-const HOME: &str = "https://example.com";
+const HOME: &str = "about:blank";
 enum Msg {
     Loaded { uid: u64, id: u64, url: String, push: bool, res: Result<(String, Page), String> },
     /// A live page re-rendered after script activity (or a script asked to navigate); `id` is the navigation that owns the session.
@@ -100,7 +100,7 @@ fn to_url_with(input: &str, engine: &str) -> String {
     else { engine.replace("{q}", &percent_encode(s)) }
 }
 
-const ENGINE: &str = "https://html.duckduckgo.com/html/?q={q}";
+const ENGINE: &str = "about:blank#query={q}";
 
 fn to_url(input: &str) -> String { to_url_with(input, &store::setting("search").filter(|e| e.contains("{q}")).unwrap_or_else(|| ENGINE.into())) }
 
@@ -485,28 +485,6 @@ impl App {
             let view = (vh - top - 32.0 * sc).max(40.0);
             if p.base - p.size < t.scroll || p.base > t.scroll + view { t.scroll = (p.base - view / 2.0).max(0.0); t.target = None; }
         }
-    }
-
-    /// `CHROME_RS_SELFTEST=1`: drives find, selection, zoom, suggestions, smooth scroll and the scrollbar through real paints, then exits.
-    fn selftest(&mut self) {
-        self.paint();
-        self.find = Some(Find { query: "e".into(), matches: vec![], cur: 0 });
-        self.recompute_find();
-        let t = &mut self.tabs[self.cur];
-        if let Some(r) = browse::all(&t.placed) { t.sel = Some(r); }
-        t.sugg = vec![store::Entry { url: "https://x.test/".into(), title: "x".into(), time: 0 }];
-        t.sugg_sel = Some(0);
-        t.bookmarked = true;
-        self.set_zoom(1.5);
-        self.paint();
-        self.scroll_by(400.0);
-        for _ in 0..40 { self.paint(); }
-        let sb = self.scrollbar().is_some();
-        self.set_zoom(0.5);
-        self.paint();
-        let (n, h, sel) = (self.find.as_ref().map_or(0, |f| f.matches.len()), self.tabs[self.cur].content_h, self.tabs[self.cur].sel.is_some());
-        println!("selftest ok: matches={n} content_h={h:.0} scrollbar={sb} selection={sel} title={:?}", self.tabs[self.cur].title);
-        std::process::exit(0);
     }
 
     fn tab_width(&self, bw: f32) -> f32 { (220.0 * self.sc).min((bw - 40.0 * self.sc) / self.tabs.len() as f32) }
@@ -1242,7 +1220,6 @@ impl ApplicationHandler<Msg> for App {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.uid == uid) { t.loaded(id, url, push, res); }
         self.sync_title();
         self.redraw();
-        if std::env::var_os("CHROME_RS_SELFTEST").is_some() { self.selftest(); }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -1274,8 +1251,8 @@ impl ApplicationHandler<Msg> for App {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if matches!(args.first().map(String::as_str), Some("--snap" | "--corpus" | "--bench" | "--pdf" | "--save")) {
-        // the same stack size as the page loader threads of the browser, so the corpus hits the same limits
+    if matches!(args.first().map(String::as_str), Some("--snap" | "--pdf")) {
+        // Keep local exports on the same stack size as the page loader threads.
         let a = args.clone();
         let code = std::thread::Builder::new().stack_size(32 << 20).spawn(move || snap::cli(&a, &mut Fonts::system().expect("no system font found (see SANS in gfx.rs)"))).ok().and_then(|h| h.join().ok()).unwrap_or(2);
         std::process::exit(code);
@@ -1297,76 +1274,4 @@ fn main() {
         find: None, closed: vec![], drag: Drag::None, page_focus: false, last_click: None, pending, notice: None,
     };
     el.run_app(&mut app).unwrap();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn field(kind: FieldKind, v: &str) -> Field { Field { kind, value: v.into(), fs: 16.0, ..Default::default() } }
-
-    #[test]
-    fn form_submission_urls() {
-        let get = render::Form { action: "https://a.com/s?old=1#x".into(), post: false, node: 0 };
-        assert_eq!(form_request(&get, &[("q", "rust lang"), ("t", "a&b")]), ("https://a.com/s?q=rust%20lang&t=a%26b".into(), None));
-        let post = render::Form { action: "https://a.com/login".into(), post: true, node: 0 };
-        assert_eq!(form_request(&post, &[("u", "x")]), ("https://a.com/login".into(), Some("u=x".into())));
-    }
-
-    #[test]
-    fn address_bar() {
-        assert_eq!(to_url("example.com"), "https://example.com");
-        assert_eq!(to_url("http://a.b/x"), "http://a.b/x");
-        assert_eq!(to_url_with("rust lang", ENGINE), "https://html.duckduckgo.com/html/?q=rust%20lang");
-        assert_eq!(to_url_with("a b", "https://s.test/?q={q}&x=1"), "https://s.test/?q=a%20b&x=1");
-        assert_eq!(to_url("about:history"), "about:history");
-    }
-
-    #[test]
-    fn caret_editing_with_unicode() {
-        let mut f = field(FieldKind::Text, "привет");
-        let mut c = 6;
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::ArrowLeft), None));
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::Backspace), None));
-        assert_eq!((f.value.as_str(), c), ("привт", 4));
-        assert!(edit_field(&mut f, &mut c, &Key::Character("x".into()), Some("é")));
-        assert_eq!((f.value.as_str(), c), ("привéт", 5));
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::Home), None));
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::Delete), None));
-        assert_eq!((f.value.as_str(), c), ("ривéт", 0));
-        assert!(!edit_field(&mut f, &mut c, &Key::Named(NamedKey::Enter), None)); // Enter submits single-line fields
-    }
-
-    #[test]
-    fn textarea_lines() {
-        let mut f = field(FieldKind::TextArea, "ab\ncde");
-        let mut c = 6;
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::ArrowUp), None));
-        assert_eq!(c, 2); // column 3 clamped to the end of "ab"
-        assert!(edit_field(&mut f, &mut c, &Key::Named(NamedKey::Enter), None));
-        assert_eq!((f.value.as_str(), c), ("ab\n\ncde", 3));
-        assert_eq!(line_bounds("ab\n\ncde", 3), (3, 3));
-    }
-
-    #[test]
-    fn zoom_steps_walk_the_preset_list() {
-        assert_eq!(zoom_step(1.0, true), 1.1);
-        assert_eq!(zoom_step(1.0, false), 0.9);
-        assert_eq!(zoom_step(5.0, true), 5.0);
-        assert_eq!(zoom_step(0.3, false), 0.3);
-        assert_eq!(zoom_step(1.05, true), 1.1);
-    }
-
-    #[test]
-    fn live_updates_keep_what_the_user_typed() {
-        let mk = |name: &str, value: &str, initial: &str| Field { kind: FieldKind::Text, name: name.into(), value: value.into(), initial: initial.into(), ..Default::default() };
-        let old = vec![mk("q", "typed by user", ""), mk("other", "x", "x")];
-        let mut new = vec![mk("q", "", ""), mk("other", "set by script", "x")];
-        merge_fields(&old, &mut new);
-        assert_eq!(new[0].value, "typed by user", "script left the field alone: keep the user's text");
-        assert_eq!(new[1].value, "set by script", "script changed the field: the script wins");
-        let mut moved = vec![mk("fresh", "", ""), mk("q", "", "")];
-        merge_fields(&old, &mut moved);
-        assert_eq!(moved[1].value, "typed by user", "a field that moved in the DOM is found by name");
-    }
 }

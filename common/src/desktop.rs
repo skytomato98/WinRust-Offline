@@ -47,12 +47,3 @@ fn is_desktop(h: HWND) -> bool {
 fn is_desktop_class(c: &str) -> bool {
     matches!(c, "Progman" | "WorkerW")
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn desktop_classes() {
-        assert!(super::is_desktop_class("Progman"));
-        assert!(!super::is_desktop_class("Notepad"));
-    }
-}

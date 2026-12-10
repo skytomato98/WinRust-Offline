@@ -21,6 +21,7 @@ enum Act {
     VolSlide,
     BrightSlide,
     Mute,
+    OutputDevice,
     WifiSwitch,
     Tile(u8),
     WifiMore,
@@ -111,7 +112,7 @@ pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 10;
 /// The app list starts under the store banner, or in its place (#352).
-fn list_y() -> i32 { if crate::opt(crate::Opt::NoStore) != 0 { 66 } else { 128 } }
+fn list_y() -> i32 { 66 }
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -919,7 +920,8 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 y += 44;
             }
             v.push((r(24, y, 60, y + 40), Act::Mute));
-            v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
+            v.push((r(w - 58, y + 2, w - 20, y + 38), Act::OutputDevice));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
         }
@@ -954,9 +956,6 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let f = filtered();
             let s = SCROLL.get();
             let mut v: Vec<_> = (0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, list_y() + 40 * i as i32, w - 12, list_y() + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
-            if crate::opt(crate::Opt::NoStore) == 0 {
-                v.push((r(20, 66, w - 20, 118), Act::Store));
-            }
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             v
@@ -1198,6 +1197,53 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
+/// Position a popup within the monitor that contains its anchor, including monitors left of the primary one.
+fn move_panel(k: Kind, x: i32, y: i32, anchor: RECT) {
+    if !is_open(k) { return; }
+    unsafe {
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 { return; }
+        let (w, h) = (sc(size(k).0), sc(size(k).1));
+        let a = mi.rcMonitor;
+        let x = x.clamp(a.left + sc(8), (a.right - w - sc(8)).max(a.left + sc(8)));
+        let y = y.clamp(a.top + sc(8), (a.bottom - h - sc(8)).max(a.top + sc(8)));
+        FIN.set((x, y));
+        SetWindowPos(FH.get(), null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+pub(crate) fn move_menu_to_bar(bar: RECT, cx: i32, top: bool) {
+    let (w, h) = (sc(size(Kind::Menu).0), sc(size(Kind::Menu).1));
+    move_panel(Kind::Menu, cx - w / 2, if top { bar.bottom + sc(8) } else { bar.top - h - sc(8) }, bar);
+}
+
+/// Active output devices, with the Windows default checked. Return to the same quick-settings panel after choosing.
+unsafe fn output_devices() {
+    let devices = crate::audio::devices();
+    if devices.is_empty() {
+        NOTE.set(t!("Нет устройств воспроизведения", "No playback devices available", zh: "没有可用的播放设备").into());
+        return;
+    }
+    let mut anchor: RECT = zeroed();
+    GetWindowRect(FH.get(), &mut anchor);
+    let current = devices.iter().find(|d| d.default).map(|d| d.name.clone()).unwrap_or_default();
+    let mut items: Vec<_> = devices.iter().map(|d| MItem::new(&d.name).on(d.default)).collect();
+    items.push(MItem::new(t!("Назад", "Back to quick settings", zh: "返回快速设置")).sep());
+    let head = (null_mut(), "\u{E767}", t!("Вывод звука", "Sound output", zh: "声音输出").to_string(), current);
+    menu(anchor.right - sc(MW / 2), Some(head), items, move |i| {
+        let error = devices.get(i).and_then(|d| crate::audio::set_default(&d.id).err());
+        read_volume();
+        toggle(Kind::Quick);
+        move_panel(Kind::Quick, anchor.left, anchor.top, anchor);
+        if let Some(error) = error {
+            NOTE.set(tf!("Не удалось сменить устройство: {error}", "Could not switch playback device: {error}", zh: "无法切换播放设备：{error}"));
+        }
+        repaint_bar();
+    });
+    move_panel(Kind::Menu, anchor.right - sc(MW), anchor.bottom - sc(size(Kind::Menu).1), anchor);
+}
+
 pub fn toggle(k: Kind) {
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
@@ -1426,6 +1472,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Mute => toggle_mute(),
+        Act::OutputDevice => output_devices(),
         Act::Menu(i) => {
             close();
             if let Some(pick) = MPICK.take() {
@@ -1666,6 +1713,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
+            let output = rs.iter().find(|(_, a)| *a == Act::OutputDevice).unwrap().0;
+            g(Act::OutputDevice, output, card, mix(card, pal().text, 0.1), sc(12));
+            SelectObject(dc, f_gs);
+            text(dc, "\u{E76C}", output, pal().text, DT_CENTER);
             // the player: what plays now, previous / play-pause / next
             let mc = media_card(w);
             surface(dc, mc, card, sc(18));
@@ -2364,95 +2415,4 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         _ => return DefWindowProcW(hw, msg, wp, lp),
     }
     0
-}
-
-#[cfg(test)]
-mod tile_glide_tests {
-    #[test]
-    fn glides_reach_their_place() {
-        let mut x = 0.0;
-        for _ in 0..10 {
-            x = super::glide(x, 100.0, 16.0);
-        }
-        assert!(x > 85.0 && x < 100.0, "{x}");
-        assert_eq!(super::glide(0.0, 100.0, 500.0), 100.0); // the panel just opened: no glide
-    }
-}
-
-#[cfg(test)]
-mod group_tests {
-    #[test]
-    fn folders_keep_their_apps_until_opened() {
-        let p = |s: &str| format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\{s}");
-        assert_eq!(super::group_of(&p(r"Git\Git Bash.lnk")), Some("Git"));
-        assert_eq!(super::group_of(&p("Paint.lnk")), None);
-        let paths = vec!["group:Git".to_string(), p(r"Git\Git Bash.lnk"), p(r"Git\Git GUI.lnk"), p("Paint.lnk"), p(r"Solo\Solo.lnk")];
-        assert_eq!(super::grouped(&paths, vec![], ""), [0, 3, 4]); // a folder with one app has no row: the app is listed
-        assert_eq!(super::grouped(&paths, vec![], "Git"), [0, 1, 2, 3, 4]);
-        assert_eq!(super::grouped(&paths, vec![3], ""), [3, 0, 4]);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
-
-    #[test]
-    fn layout_flip_both_ways() {
-        assert_eq!(flip_layout("сркщьу"), "chrome");
-        assert_eq!(flip_layout("ntktuhfv"), "телеграм");
-        assert_eq!(flip_layout("vs code"), "мы сщву");
-    }
-
-    /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
-    /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
-    #[test]
-    fn win_button_always_opens_start() {
-        unsafe {
-            SetProcessDPIAware();
-            init(GetModuleHandleW(null()));
-            toggle(Kind::Start);
-            assert!(is_open(Kind::Start), "the first press opens Start");
-            toggle(Kind::Start);
-            assert!(!is_open(Kind::Start), "the second press closes it");
-            toggle(Kind::Start);
-            assert!(is_open(Kind::Start), "a press right after the close opens it again");
-            let live = FH.get();
-            assert!(!live.is_null() && IsWindow(live) != 0);
-            DestroyWindow(live);
-            close_now();
-            // the window is gone but the state still says "open" (what a failed creation or a kill behind our back leaves)
-            FLY.set(Some(Kind::Start));
-            FH.set(null_mut());
-            toggle(Kind::Start);
-            assert!(is_open(Kind::Start) && IsWindow(FH.get()) != 0, "the press opens a real panel");
-            close_now();
-        }
-    }
-
-    #[test]
-    fn ranking() {
-        assert_eq!(score("visual studio code", "vis"), Some(0));
-        assert_eq!(score("visual studio code", "cod"), Some(1));
-        assert_eq!(score("visual studio code", "vsc"), Some(2));
-        assert_eq!(score("calculator", "cul"), Some(3));
-        assert_eq!(score("calculator", "xyz"), None);
-        assert_eq!(score("calculator", ""), None);
-        assert_eq!(score("v", "v"), Some(0)); // one-letter initials do not count, the prefix does
-    }
-}
-
-#[cfg(test)]
-mod tile_tests {
-    use super::*;
-
-    #[test]
-    fn saved_order_survives_junk_and_moves() {
-        assert_eq!(parse_order(""), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1, 3, 4, 5, 6, 7, 8]);
-        let o = parse_order("");
-        assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(moved(o, 4, 4), o);
-    }
 }

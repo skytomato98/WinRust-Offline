@@ -135,7 +135,6 @@ pub(crate) const ID_GEAR: usize = 5;
 pub(crate) const ID_LANG: usize = 6;
 pub(crate) const ID_SHELL: usize = 7; // settings panel: replace Explorer with rust-explorer
 pub(crate) const ID_ALL: usize = 8; // "select all / none" on the custom page
-pub(crate) const ID_UPDATE: usize = 9; // "update available" link at the bottom of the step list
 const ID_BACK: usize = 10;
 const ID_EXPRESS: usize = 11; // the two choice cards of the first page
 const ID_CUSTOM: usize = 12;
@@ -260,11 +259,6 @@ pub(crate) fn shell_switch_box(w: f32) -> Box4 {
 /// Index of rust-explorer in PLUGINS.
 fn explorer_idx() -> Option<usize> {
     PLUGINS.iter().position(|p| p.name == crate::selection::RUST_EXPLORER)
-}
-
-/// "Update available: v0.6.0" at the bottom of the step list.
-pub(crate) fn update_box(_w: f32) -> Box4 {
-    [20.0, WIN_H - 78.0, SIDE_W - 12.0, WIN_H - 56.0]
 }
 
 /// The language drop-down at the right end of the header, and one item of its list.
@@ -441,10 +435,6 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         }
         let fg = if cur { TEXT } else if done { lerp(TEXT, DIM, 0.3) } else { DIM };
         ui.text(label, [56.0, y, SIDE_W - 8.0, y + 38.0], 13.5, if cur { 600 } else { 400 }, fg, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    if let Some(v) = update::NEWER.lock().unwrap().clone() {
-        let t = tf!("Новая версия {} ›", "New version {} ›", ja: "新しいバージョン {} ›", pt: "Nova versão {} ›", zh: "新版本 {} ›", v);
-        ui.text(&t, update_box(w), 12.0, 600, if hot(ID_UPDATE) { TEXT } else { ACCENT }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
     ui.text(&update::current(), [20.0, WIN_H - 48.0, SIDE_W - 12.0, WIN_H - 24.0], 12.0, 400, lerp(DIM, SIDE, 0.25), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     ui.shape([SIDE_W, FOOT_Y, w, FOOT_Y + hair], 0.0, argb(BORDER, 255));
@@ -744,9 +734,6 @@ pub(crate) unsafe fn hit(hwnd: HWND, lp: isize) -> Option<usize> {
     if inside(lang_box(w)) {
         return Some(ID_LANG);
     }
-    if update::NEWER.lock().unwrap().is_some() && inside(update_box(w)) {
-        return Some(ID_UPDATE);
-    }
     let n_inst = rows().any(|i| INSTALLED[i].load(Relaxed));
     match PAGE.get() {
         0 => {
@@ -928,9 +915,6 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             open_lang_list(hwnd);
             HOVER.set(None);
             repaint();
-        }
-        (_, ID_UPDATE) => {
-            let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
         }
         (0, ID_EXPRESS) | (0, ID_CUSTOM) => {
             CUSTOM.set(id == ID_CUSTOM);
@@ -1293,4 +1277,3 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     }
     0
 }
-

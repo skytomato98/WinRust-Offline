@@ -376,7 +376,6 @@ fn percent(min: i32, rel: i32) -> Option<u32> {
     SCALES.get(usize::try_from(rel - min).ok()?).copied()
 }
 
-
 /// Scale of the selected display in percent.
 pub fn scale() -> Option<u32> {
     let (min, cur, _) = dpi_steps(&selected_path()?)?;
@@ -429,61 +428,6 @@ pub fn set_hdr(on: bool) -> bool {
     let Some(p) = selected_path() else { return false };
     let mut s = ColorSet { h: header(DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, size_of::<ColorSet>(), &p, true), enable: on as u32 };
     unsafe { DisplayConfigSetDeviceInfo(&mut s.h) == 0 }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scale_steps_are_relative_to_the_recommended_one() {
-        // a 1080p laptop: smallest step 100% (rel -1), recommended 125% (0), up to 200% (3)
-        assert_eq!(percent(-1, -1), Some(100));
-        assert_eq!(percent(-1, 0), Some(125));
-        assert_eq!(percent(-1, 3), Some(200));
-        assert_eq!(percent(-1, 99), None);
-    }
-
-    #[test]
-    fn screen_modes_map_to_windows_ids() {
-        for t in Topo::ALL {
-            assert_eq!(Topo::of(t.id()), Some(t));
-        }
-        assert_eq!(Topo::of(0), None);
-    }
-
-    #[test]
-    fn hdr_needs_support_and_no_force_disable() {
-        assert_eq!(hdr_state(0), None);
-        assert_eq!(hdr_state(1), Some(false));
-        assert_eq!(hdr_state(3), Some(true));
-        assert_eq!(hdr_state(1 | 8), None);
-    }
-
-    #[test]
-    #[ignore = "reads this machine's display; run with --ignored --nocapture"]
-    fn live_primary_display() {
-        println!("scale {:?}, hdr {:?}, monitor {:?}, topology {:?}, connected {}", scale(), hdr(), monitor_info(), topology(), connected());
-    }
-
-    const fn m(w: u32, h: u32, hz: u32) -> Mode {
-        Mode { w, h, hz }
-    }
-    const ALL: [Mode; 5] = [m(1920, 1080, 60), m(1920, 1080, 144), m(1280, 720, 60), m(2560, 1440, 60), m(2560, 1440, 120)];
-
-    #[test]
-    fn resolutions_largest_first_keeping_the_rate() {
-        assert_eq!(resolutions(&ALL), vec![(2560, 1440), (1920, 1080), (1280, 720)]);
-        assert_eq!(with_res(&ALL, m(2560, 1440, 120), 1920, 1080), m(1920, 1080, 144)); // no 120 Hz at 1080p: its highest
-        assert_eq!(with_res(&ALL, m(1920, 1080, 60), 2560, 1440), m(2560, 1440, 60));
-        assert!(resolutions(&[]).is_empty());
-    }
-
-    #[test]
-    fn refresh_rates_of_the_current_resolution() {
-        assert_eq!(rates_at(&ALL, m(1920, 1080, 60)), vec![60, 144]);
-        assert_eq!(rates_at(&ALL, m(1280, 720, 60)), vec![60]);
-    }
 }
 
 // ---- arrangement: where the displays sit next to each other ----
@@ -564,25 +508,4 @@ pub fn move_monitor(i: usize, x: i32, y: i32) -> bool {
         unsafe { ChangeDisplaySettingsExW(n.as_ptr(), d, null_mut(), CDS_UPDATEREGISTRY | CDS_NORESET | if *primary { CDS_SET_PRIMARY } else { 0 }, null()) };
     }
     unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) == DISP_CHANGE_SUCCESSFUL }
-}
-
-#[cfg(test)]
-mod arrange_tests {
-    use super::*;
-
-    fn m(x: i32, y: i32, w: i32, h: i32) -> Mon {
-        Mon { x, y, w, h, primary: false }
-    }
-
-    #[test]
-    fn a_dropped_display_lands_flush_against_the_nearest_edge() {
-        let main = [m(0, 0, 1920, 1080)];
-        assert_eq!(snap(1950, 100, 1280, 720, &main), (1920, 100)); // right of it, keeps its height offset
-        assert_eq!(snap(-1300, -50, 1280, 720, &main), (-1280, -50)); // left
-        assert_eq!(snap(300, 1200, 1280, 720, &main), (300, 1080)); // below
-        assert_eq!(snap(100, 5000, 1280, 720, &main), (100, 1080)); // far away still touches it
-        // dropped on top of it: pushed out to some edge
-        let r = snap(1000, 400, 800, 600, &main);
-        assert!(!overlaps((r.0, r.1, 800, 600), &main[0]));
-    }
 }

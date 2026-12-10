@@ -171,14 +171,6 @@ fn read_font(path: &str) -> Option<(Font, Vec<u8>)> {
 }
 
 impl Fonts {
-    /// A single regular font (tests, tools).
-    #[cfg(test)]
-    pub fn new(font: Font, mono: Option<Font>) -> Fonts {
-        let mut f = Fonts { slots: vec![], sans: LazySet::none(), mono: LazySet::none(), fallback: vec![], web: HashMap::new(), cache: HashMap::new(), shaped: HashMap::new(), glyphs: HashMap::new(), fb_slots: vec![], missing: Default::default() };
-        f.sans.slots[0] = Some(f.add(font, false, vec![]));
-        if let Some(m) = mono { f.mono.slots[0] = Some(f.add(m, false, vec![])); }
-        f
-    }
 
     /// The first installed sans and mono families we know (regular faces now, the rest on demand) plus lazy fallbacks.
     pub fn system() -> Option<Fonts> {
@@ -604,91 +596,3 @@ pub fn draw_popup(buf: &mut [u32], bw: usize, bh: usize, f: &mut Fonts, fl: &Fie
 }
 
 pub const POPUP_ROWS: usize = 10;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fonts() -> Option<Fonts> {
-        let data = ["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].iter().find_map(|p| std::fs::read(p).ok())?;
-        Some(Fonts::new(Font::from_bytes(data, fontdue::FontSettings::default()).ok()?, None))
-    }
-
-    #[test]
-    fn background_pictures_tile_scale_and_offset_and_gradients_go_radial() {
-        let rect = |pic| crate::layout::Rect { x: 2.0, y: 2.0, w: 8.0, h: 4.0, color: 0, r: 0.0, ring: 0.0, node: 0, z: 0, a: 255, grad: None, pic: Some(pic), st: f32::NAN, lim: f32::NAN, grp: 0, scroll: f32::NAN };
-        // a 2x1 picture: red left pixel, blue right pixel
-        let im = Img { w: 2, h: 1, px: vec![255, 0, 0, 255, 0, 0, 255, 255] };
-        let mut buf = vec![0xFFFFFFu32; 12 * 8];
-        let tile = crate::layout::Pic { img: 0, w: 4.0, h: 4.0, ox: 0.0, oy: 0.0, rx: true, ry: false };
-        draw_pic(&mut buf, 12, 8, &im, &rect(tile), 0.0);
-        let px = |x: usize, y: usize| buf[y * 12 + x];
-        assert_eq!((px(2, 2), px(4, 2), px(6, 2), px(8, 2)), (0xFF0000, 0x0000FF, 0xFF0000, 0x0000FF), "two tiles side by side, each a scaled 2x1 picture");
-        assert_eq!((px(1, 2), px(10, 2), px(2, 7)), (0xFFFFFF, 0xFFFFFF, 0xFFFFFF), "clipped to the rectangle");
-        let mut buf = vec![0xFFFFFFu32; 12 * 8];
-        let once = crate::layout::Pic { img: 0, w: 4.0, h: 4.0, ox: 4.0, oy: 0.0, rx: false, ry: false };
-        draw_pic(&mut buf, 12, 8, &im, &rect(once), 0.0);
-        assert_eq!((buf[2 * 12 + 2], buf[2 * 12 + 6], buf[2 * 12 + 8]), (0xFFFFFF, 0xFF0000, 0x0000FF), "no-repeat at an offset draws one tile");
-        // radial: the center takes the first stop, the corner the last
-        let g = std::sync::Arc::new(crate::css::Grad { angle: 0.0, stops: vec![(0.0, 0xFF0000), (1.0, 0x0000FF)], radial: true, circle: true, at: (0.5, 0.5) });
-        let r = crate::layout::Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0, color: 0, r: 0.0, ring: 0.0, node: 0, z: 0, a: 255, grad: Some(g), pic: None, st: f32::NAN, lim: f32::NAN, grp: 0, scroll: f32::NAN };
-        let mut buf = vec![0xFFFFFFu32; 20 * 20];
-        draw_rect(&mut buf, 20, 20, &r, 0.0);
-        let (c, k) = (buf[10 * 20 + 10], buf[0]);
-        assert!((c >> 16 & 255) > 230 && (k & 255) > 200, "center red {c:06x}, corner blue {k:06x}");
-    }
-
-    #[test]
-    fn clip_restricts_every_painter_to_the_given_rectangle() {
-        let mut buf = vec![0xFFFFFFu32; 20 * 10];
-        set_clip(Some((5, 2, 10, 6)));
-        fill(&mut buf, 20, 0, 0, 20, 10, 0xFF0000);
-        draw_rrect(&mut buf, 20, 10, 0.0, 0.0, 20.0, 10.0, 0.0, 0.0, 0x0000FF);
-        set_clip(None);
-        let inside = |x: usize, y: usize| (5..10).contains(&x) && (2..6).contains(&y);
-        for y in 0..10 { for x in 0..20 { assert_eq!(buf[y * 20 + x] != 0xFFFFFF, inside(x, y), "({x},{y})"); } }
-        let mut buf = vec![0xFFFFFFu32; 60 * 20];
-        let Some(mut f) = Fonts::system() else { return };
-        set_clip(Some((0, 0, 20, 20)));
-        draw_text(&mut buf, 60, 20, &mut f, "MMMMMMMM", 0.0, 16.0, 16.0, 0);
-        set_clip(None);
-        assert!((0..20).any(|y| (0..20).any(|x| buf[y * 60 + x] != 0xFFFFFF)) && (0..20).all(|y| (20..60).all(|x| buf[y * 60 + x] == 0xFFFFFF)), "text is cut at the clip edge");
-    }
-
-    #[test]
-    fn wrapping_and_caret_window() {
-        let Some(mut f) = fonts() else { return };
-        let chars: Vec<char> = "ab\ncd".chars().collect();
-        assert_eq!(wrap_lines(&mut f, &chars, 16.0, 1000.0), vec![(0, 2), (3, 5)]);
-        let long: Vec<char> = "x".repeat(200).chars().collect();
-        let lines = wrap_lines(&mut f, &long, 16.0, 100.0);
-        assert!(lines.len() > 5 && lines.last().unwrap().1 == 200);
-        let (s, e) = visible(&mut f, &long, 200, 16.0, 100.0);
-        assert!(s > 0 && e == 200);
-    }
-
-    #[test]
-    fn real_bold_and_italic_faces_have_their_own_metrics() {
-        let Some(mut f) = Fonts::system() else { return };
-        let (r, b) = (f.width_f("Hello world", 16.0, 0), f.width_f("Hello world", 16.0, BOLD));
-        assert!(b > r + 0.5, "bold face is wider: {b} vs {r}");
-        let m = f.width_f("Hello", 16.0, MONO);
-        assert!((m - f.width_f("HHHHH", 16.0, MONO)).abs() < 0.01, "mono font has equal advances");
-        assert!(f.width_f("\u{4e2d}", 16.0, 0) > 8.0, "CJK resolves through a coverage fallback");
-    }
-
-    #[test]
-    fn complex_scripts_are_shaped_and_rtl_is_detected() {
-        let Some(mut f) = Fonts::system() else { return };
-        assert!(complex("\u{05e9}\u{05dc}\u{05d5}\u{05dd}") && complex("\u{0633}\u{0644}\u{0627}\u{0645}") && !complex("hello"));
-        assert!(is_rtl("\u{05e9}\u{05dc}\u{05d5}\u{05dd}") && !is_rtl("abc \u{05e9}"));
-        let arabic = "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629}";
-        let w = f.width_f(arabic, 16.0, 0);
-        assert!(w > 10.0, "shaped width {w}");
-        let sh = f.shape(arabic, 16.0, 0).expect("shaping works with a system font that has Arabic");
-        assert!(!sh.glyphs.is_empty() && (sh.width - w).abs() < 0.01);
-        let mut buf = vec![0xFFFFFFu32; 200 * 40];
-        draw_text_f(&mut buf, 200, 40, &mut f, arabic, 10.0, 28.0, 20.0, 0, 0);
-        assert!(buf.iter().any(|&p| p != 0xFFFFFF), "shaped glyphs are drawn");
-    }
-}

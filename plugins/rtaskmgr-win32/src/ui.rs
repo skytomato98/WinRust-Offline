@@ -348,37 +348,6 @@ pub fn group_thousands(n: u64) -> String {
     out
 }
 
-
-
-
 pub fn fmt_uptime(secs: u64) -> String {
     format!("{}:{:02}:{:02}:{:02}", secs / 86400, secs / 3600 % 24, secs / 60 % 60, secs % 60)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats() {
-        assert_eq!(group_thousands(3572), "3,572");
-        assert_eq!(group_thousands(12), "12");
-        assert_eq!(fmt_mem(3_746_000_000), "3,572 МБ");
-        assert_eq!(fmt_uptime(2 * 86400 + 18 * 3600 + 27 * 60 + 54), "2:18:27:54");
-    }
-
-    #[test]
-    fn heat_is_monotonic_and_clamped() {
-        let t = theme(true);
-        assert_eq!(heat(&t, 0.0, 50.0), t.heat0);
-        assert_eq!(heat(&t, 500.0, 50.0), t.heat1);
-        let (a, b) = (heat(&t, 5.0, 50.0), heat(&t, 25.0, 50.0));
-        assert!(b.2 > a.2);
-    }
-
-    #[test]
-    fn lerp_endpoints() {
-        assert_eq!(Rgb(0, 0, 0).lerp(Rgb(100, 200, 50), 0.0), Rgb(0, 0, 0));
-        assert_eq!(Rgb(0, 0, 0).lerp(Rgb(100, 200, 50), 1.0), Rgb(100, 200, 50));
-    }
 }

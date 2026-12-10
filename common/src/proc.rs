@@ -167,37 +167,3 @@ pub fn start_shell_explorer() -> std::io::Result<()> {
         Command::new(r"C:\Windows\explorer.exe").spawn().map(|_| ())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_shell_cmdline;
-
-    #[test]
-    fn only_a_bare_explorer_is_the_shell() {
-        assert!(is_shell_cmdline(r"C:\Windows\explorer.exe"));
-        assert!(is_shell_cmdline(r#""C:\Windows\explorer.exe""#));
-        assert!(is_shell_cmdline(r#""C:\Windows\EXPLORER.EXE" /NoUACCheck "#));
-        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
-        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
-        assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
-    }
-
-    #[test]
-    fn lists_own_process() {
-        let me = std::process::id();
-        assert!(super::list().iter().any(|(p, _)| *p == me));
-        assert!(super::cmdline(me).is_some_and(|c| !c.is_empty()));
-        let name = super::exe_name(me).unwrap();
-        assert!(name.to_lowercase().ends_with(".exe") && !name.contains('\\'), "{name}");
-        assert!(super::list().iter().any(|(p, n)| *p == me && n.eq_ignore_ascii_case(&name)));
-    }
-
-    #[test]
-    fn lists_the_children_of_a_process() {
-        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
-        let kids = super::children(&[std::process::id()]);
-        let _ = child.kill();
-        assert!(kids.contains(&child.id()), "{kids:?}");
-        assert!(super::children(&[]).is_empty());
-    }
-}

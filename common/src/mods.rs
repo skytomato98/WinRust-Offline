@@ -25,13 +25,8 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\mods"))
 }
 
-/// Every mod line of every file, files in name order. Bad lines are skipped.
-pub fn load() -> Vec<Mod> {
-    let Some(d) = dir() else { return vec![] };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))).collect();
-    files.sort();
-    files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).flat_map(|t| parse(&t)).collect()
-}
+/// External command mods are disabled in the offline build.
+pub fn load() -> Vec<Mod> { vec![] }
 
 pub fn parse(text: &str) -> Vec<Mod> {
     text.lines().filter_map(line).collect()
@@ -97,9 +92,9 @@ fn key(k: &str) -> Option<u32> {
 
 // ---------- the store ----------
 
-/// Where the store reads the catalog and the mod files: the repository's `mods/` folder on main.
-pub const STORE: &str = "https://raw.githubusercontent.com/Lemxy/WinRust/main/mods/";
-pub const HOWTO: &str = "https://github.com/Lemxy/WinRust/blob/main/mods/README.md";
+// Legacy catalog callers fail closed; this build has no remote store URL.
+pub const STORE: &str = "";
+pub const HOWTO: &str = "";
 
 /// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
 #[derive(Debug, PartialEq, Clone, Default)]
@@ -127,13 +122,8 @@ pub fn safe_file(f: &str) -> bool {
     f.strip_suffix(".txt").or_else(|| f.strip_suffix(".rhai")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-/// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 15 s at most).
-pub fn fetch(url: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let o = std::process::Command::new(curl).args(["-fsSL", "--max-time", "15", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
+/// No downloader is available in the offline build, including script-host fetch calls.
+pub fn fetch(_url: &str) -> Option<String> { None }
 
 pub fn catalog() -> Option<Vec<Entry>> {
     fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
@@ -158,54 +148,4 @@ pub fn install(file: &str, text: &str) -> Result<Vec<Mod>, String> {
 pub fn remove(file: &str) -> Result<(), String> {
     let d = dir().filter(|_| safe_file(file)).ok_or("bad name")?;
     std::fs::remove_file(d.join(file)).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_lines() {
-        let m = parse("# comment\nhotkey Win+Shift+T = wt.exe\ncommand Restart Wi-Fi = netsh a = b\nhotkey T = x\nbogus line\ncommand = x\nstartup Tool = t.exe\n");
-        assert_eq!(
-            m,
-            vec![
-                Mod::Hotkey { mods: 12, vk: b'T' as u32, cmd: "wt.exe".into() },
-                Mod::Command { name: "Restart Wi-Fi".into(), cmd: "netsh a = b".into() },
-                Mod::Startup { name: "Tool".into(), cmd: "t.exe".into() },
-            ]
-        );
-    }
-
-    #[test]
-    fn index_lines() {
-        let e = parse_index("# file | name | what\nterminal.txt | Terminal | Win+Shift+T | Lemxy\n../x.txt | Bad | x\nnet.txt|Net\nnoname.txt |\n");
-        let ent = |f: &str, n: &str, d: &str, a: &str| Entry { file: f.into(), name: n.into(), desc: d.into(), author: a.into() };
-        assert_eq!(e, vec![ent("terminal.txt", "Terminal", "Win+Shift+T", "Lemxy"), ent("net.txt", "Net", "", "")]);
-        assert!(!safe_file("a/b.txt") && !safe_file(".txt") && !safe_file("a.exe"));
-        assert!(safe_file("date-stamp.rhai") && !safe_file(".rhai"));
-    }
-
-    /// The repository's catalog: every mod file is listed, every listed file exists and is a real mod (checked on every PR).
-    #[test]
-    fn repo_catalog_matches_files() {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
-        let idx = parse_index(&std::fs::read_to_string(d.join("index.txt")).unwrap());
-        let mut files: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| (n.ends_with(".txt") || n.ends_with(".rhai")) && n != "index.txt" && n != "verified.txt").collect();
-        files.sort();
-        let mut listed: Vec<String> = idx.iter().map(|e| e.file.clone()).collect();
-        listed.sort();
-        assert_eq!(files, listed, "mods/index.txt must list exactly the mod files");
-        for f in files.iter().filter(|f| f.ends_with(".txt")) {
-            assert!(!parse(&std::fs::read_to_string(d.join(&f)).unwrap()).is_empty(), "{f} has no hotkey / command / startup line");
-        }
-    }
-
-    #[test]
-    fn combos() {
-        assert_eq!(combo("Ctrl+Alt+F5"), Some((3, 0x74)));
-        assert_eq!(combo("win+space"), Some((8, 0x20)));
-        assert_eq!(combo("Win+A+B"), None);
-        assert_eq!(combo("Q"), None);
-    }
 }

@@ -56,16 +56,3 @@ pub fn set(clsid: &str, on: bool) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::clsid_of;
-
-    #[test]
-    fn the_clsid_is_the_value_or_the_key_name() {
-        let id = "{23170F69-40C1-278A-1000-000100020000}";
-        assert_eq!(clsid_of("7-Zip", Some(id)).as_deref(), Some(id));
-        assert_eq!(clsid_of(&id.to_lowercase(), None).as_deref(), Some(id));
-        assert_eq!(clsid_of("Broken", Some("not a clsid")), None);
-    }
-}

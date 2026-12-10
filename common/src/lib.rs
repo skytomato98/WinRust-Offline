@@ -114,7 +114,7 @@ fn file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
 }
 
-/// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
+/// The current language at run time.
 pub fn lang() -> Lang {
     if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
         reload_lang(); // another WinRust program may have switched it
@@ -153,17 +153,6 @@ fn lang_of_langid(id: u16) -> Lang {
     }
 }
 
-#[test]
-fn langid_maps_to_ui_language() {
-    assert_eq!(lang_of_langid(0x0419), Lang::Ru); // ru-RU
-    assert_eq!(lang_of_langid(0x0411), Lang::Ja);
-    assert_eq!(lang_of_langid(0x0416), Lang::Pt); // pt-BR
-    assert_eq!(lang_of_langid(0x0816), Lang::Pt); // pt-PT
-    assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
-    assert_eq!(lang_of_langid(0x0409), Lang::En);
-    assert_eq!(lang_of_langid(0x0405), Lang::Cs); // cs-CZ
-}
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -192,11 +181,11 @@ pub fn set_lang(l: Lang) -> bool {
     ok
 }
 
-/// `lang!()`: the current `Lang`. `cfg!(test)` is checked in the calling crate, so its unit tests keep their Russian expectations.
+/// `lang!()`: the current `Lang`.
 #[macro_export]
 macro_rules! lang {
     () => {
-        if cfg!(test) { $crate::Lang::Ru } else { $crate::lang() }
+        $crate::lang()
     };
 }
 
@@ -291,30 +280,4 @@ macro_rules! tf {
     ($ru:literal, $en:literal $(, $a:expr)* $(,)?) => {
         if $crate::lang!() == $crate::Lang::Ru { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
     };
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn tests_run_in_russian() {
-        assert_eq!(t!("да", "yes"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", 3), "3 шт");
-        assert_eq!(t!("да", "yes", ja: "はい", pt: "sim", zh: "是"), "да");
-        assert_eq!(tf!("{} шт", "{} pcs", ja: "{} 個", pt: "{} un.", zh: "{} 个", 3), "3 шт");
-    }
-
-    #[test]
-    fn lang_codes() {
-        use super::Lang;
-        assert_eq!(Lang::parse(" pt-BR "), Lang::Pt);
-        assert_eq!(Lang::parse("ZH-cn"), Lang::Zh);
-        assert_eq!(Lang::parse("zh_Hans"), Lang::Zh);
-        assert_eq!(Lang::Zh.next(), Lang::Cs);
-        assert_eq!(Lang::Cs.next(), Lang::En);
-        assert_eq!(Lang::parse("cs-CZ"), Lang::Cs);
-        assert_eq!(Lang::parse("JA"), Lang::Ja);
-        assert_eq!(Lang::parse("ru"), Lang::Ru);
-        assert_eq!(Lang::parse("x"), Lang::En);
-        assert_eq!(Lang::Pt.next(), Lang::Zh);
-    }
 }

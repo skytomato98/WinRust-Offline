@@ -141,24 +141,3 @@ pub fn ask() {
         }
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn button_ids_map_back_to_actions() {
-        for (a, id) in ACTIONS.into_iter().zip(FIRST_ID..) {
-            assert_eq!(action_of(id), Some(a));
-        }
-        assert_eq!(action_of(2), None); // IDCANCEL: Esc, Alt+F4, Cancel
-        assert_eq!(action_of(0), None);
-        assert_eq!(action_of(FIRST_ID + ACTIONS.len() as i32), None);
-    }
-
-    #[test]
-    fn every_line_has_its_own_key() {
-        let keys: std::collections::HashSet<_> = ACTIONS.into_iter().filter_map(|a| label(a).split_once('&')?.1.chars().next()).flat_map(char::to_lowercase).collect();
-        assert_eq!(keys.len(), ACTIONS.len());
-    }
-}

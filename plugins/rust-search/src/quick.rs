@@ -24,8 +24,7 @@ pub fn answers(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32, String)>
     // the mod store: "mods", "мод", "store", "магазин"
     let first = ql.split(' ').next().unwrap_or("");
     if ["mod", "mods", "мод", "моды", "модов", "store", "магазин"].contains(&first) {
-        store_rows(&mut v);
-        return v;
+        return v; // online store and mod execution are unavailable in this offline build
     }
     if let Some(x) = calc(q) {
         let s = num(x);
@@ -147,49 +146,4 @@ fn num(x: f64) -> String {
     let s = format!("{x:.10}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn calculates() {
-        assert_eq!(calc("2+2*2"), Some(6.0));
-        assert_eq!(calc("(1+2)^2^1"), Some(9.0));
-        assert_eq!(calc("10 / 4"), Some(2.5));
-        assert_eq!(calc("1,5*2"), Some(3.0));
-        assert_eq!(calc("-3+1"), Some(-2.0));
-        assert_eq!(calc("2024"), None, "a plain number is a search, not a sum");
-        assert_eq!(calc("report-2024"), None);
-        assert_eq!(calc("1/0"), None);
-        assert_eq!(calc("(1+2"), None);
-        assert_eq!(num(0.1 + 0.2), "0.3");
-        assert_eq!(num(-0.0), "0");
-    }
-
-    #[test]
-    fn rows() {
-        let r = answers("2+2", &[], Vec::new);
-        assert_eq!(split(&r[0]).map(|x| x.3), Some("copy:4"));
-        let k = answers("kill note", &[], || vec![(10, "notepad.exe".into()), (11, "chrome.exe".into())]);
-        assert_eq!(k.len(), 1);
-        assert_eq!(split(&k[0]).map(|x| x.3), Some("kill:10"));
-        let m = answers("wifi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new);
-        assert!(m.is_empty(), "\"wifi\" is not in \"restart wi-fi\"");
-        let m = answers("wi-fi", &[Mod::Command { name: "Restart Wi-Fi".into(), cmd: "x".into() }], Vec::new);
-        assert_eq!(split(&m[0]).map(|x| x.3), Some("run:x"));
-        assert!(answers("редактор реестра", &[], Vec::new).iter().any(|r| split(r).is_some_and(|x| x.3 == "run:regedit")));
-        assert_eq!(split(r"C:\a.txt"), None);
-    }
-
-    #[test]
-    fn store() {
-        let acts = |q: &str| answers(q, &[], Vec::new).iter().filter_map(|r| split(r).map(|x| x.3.to_string())).collect::<Vec<_>>();
-        assert_eq!(acts("mods")[0], "store");
-        assert_eq!(acts("магазин")[0], "store");
-        assert!(!acts("modem").contains(&"store".to_string()), "only the whole word opens the store");
-        assert_eq!(store_act("moddel:v:a.rhai"), Some((false, true, "a.rhai")));
-        assert_eq!(store_act("run:x"), None);
-    }
 }

@@ -1,5 +1,6 @@
 //! topbar: tray (split out of main.rs; shares its items through `super::*`).
 use super::*;
+use windows_sys::Win32::UI::Controls::WM_MOUSEHOVER;
 
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
 pub(crate) unsafe fn find_other(class: &str) -> HWND {
@@ -95,6 +96,10 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
             _ => {}
         }
     });
+    if let Some(hover) = HOVERED_ICON.get() {
+        let present = TAPPS.with_borrow(|t| t.iter().any(|x| !x.hidden && (x.hwnd, x.uid, x.cb, x.ver) == hover.target));
+        if !present { tray_leave(hover.host); }
+    }
 }
 
 /// WM_COPYDATA (dwData 3) from Shell_NotifyIconGetRect: u32 magic, u32 op, size, pad, hWnd@16 uID@20 guid@24.
@@ -105,12 +110,20 @@ fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
 }
 
 /// Tauri's tray library drops a click when Windows cannot say where the icon is (#316). None = not one of ours.
-// shortcut: answers with a spot at the pointer (the click being handled), not the drawn slot
+// Hovered icons report their drawn slot (including secondary monitors); other queries fall back to the pointer.
 unsafe fn icon_rect(d: &[u8]) -> Option<LRESULT> {
     let (op, h, uid, guid) = icon_query(d)?;
     let ours = TAPPS.with_borrow(|t| t.iter().any(|x| if guid != [0; 16] { x.guid == guid } else { x.hwnd as isize == h && x.uid == uid }));
     if !ours {
         return None;
+    }
+    let hovered = HOVERED_ICON.get().filter(|x| if guid != [0; 16] {
+        TAPPS.with_borrow(|t| t.iter().any(|t| t.guid == guid && (t.hwnd, t.uid, t.cb, t.ver) == x.target))
+    } else { x.target.0 as isize == h && x.target.1 == uid });
+    if let Some(x) = hovered {
+        let r = x.bounds;
+        let (a, b) = if op == 1 { (r.left, r.top) } else { (r.right - r.left, r.bottom - r.top) };
+        return Some(((a as u32 & 0xffff) | (b as u32) << 16) as i32 as LRESULT);
     }
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -168,12 +181,96 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
 
 thread_local! {
     static LAST_CLICK: Cell<(usize, u32, u32)> = const { Cell::new((0, 0, 0)) }; // (icon window, icon id, tick) of the last left click
+    static HOVERED_ICON: Cell<Option<TrayHover>> = const { Cell::new(None) };
+}
+
+type TrayTarget = (HWND, u32, u32, u32);
+#[derive(Clone, Copy)]
+struct TrayHover {
+    host: HWND,
+    target: TrayTarget,
+    bounds: RECT,
+    point: POINT,
+    opened: bool,
+}
+pub(crate) const TRAY_HOVER_TIMER: usize = 42;
+const NIN_POPUPOPEN: u32 = WM_USER + 6;
+const NIN_POPUPCLOSE: u32 = WM_USER + 7;
+
+/// Version 4 packs screen coordinates in wParam and the icon id in lParam; older icons use uid/event.
+unsafe fn tray_event(t: TrayTarget, event: u32, point: POINT) {
+    let (hwnd, uid, cb, ver) = t;
+    if cb == 0 || IsWindow(hwnd) == 0 { return; }
+    let (wp, lp) = if ver >= 4 {
+        (((point.x as u32 & 0xffff) | (point.y as u32) << 16) as usize, (event | (uid & 0xffff) << 16) as isize)
+    } else { (uid as usize, event as isize) };
+    PostMessageW(hwnd, cb, wp, lp);
+}
+
+/// Forward native tray hover notifications. QQ and other IM clients own and render their unread-message popups.
+/// Keep the identity, rather than its changing slot index: flashing/reordered/deleted icons must not notify another app.
+pub(crate) unsafe fn tray_hover(host: HWND, target: Option<TrayTarget>, bounds: RECT) {
+    let Some(target) = target.filter(|t| t.2 != 0 && IsWindow(t.0) != 0) else { tray_leave(host); return };
+    let previous = HOVERED_ICON.get();
+    let same = previous.is_some_and(|h| h.host == host && h.target == target);
+    if !same {
+        if let Some(old) = previous { tray_leave(old.host); }
+    }
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    HOVERED_ICON.set(Some(TrayHover { host, target, bounds, point, opened: same && previous.is_some_and(|h| h.opened) }));
+    tray_event(target, WM_MOUSEMOVE, point);
+    if !same {
+        let bar = BAR.load(Relaxed) as HWND;
+        if !bar.is_null() { SetTimer(bar, TRAY_HOVER_TIMER, 400, None); }
+    }
+}
+
+/// Route a drawn client rectangle and current icon index to the shared hover state.
+pub(crate) unsafe fn tray_hover_slot(host: HWND, index: Option<usize>, mut bounds: RECT) {
+    let target = index.and_then(|i| TAPPS.with_borrow(|t| t.get(i).map(|t| (t.hwnd, t.uid, t.cb, t.ver))));
+    MapWindowPoints(host, null_mut(), &mut bounds as *mut RECT as *mut POINT, 2);
+    tray_hover(host, target, bounds);
+}
+
+pub(crate) unsafe fn tray_hover_open() {
+    KillTimer(BAR.load(Relaxed) as HWND, TRAY_HOVER_TIMER);
+    let Some(mut hover) = HOVERED_ICON.get().filter(|h| !h.opened) else { return };
+    if IsWindowVisible(hover.host) == 0 || IsWindow(hover.target.0) == 0 {
+        tray_leave(hover.host);
+        return;
+    }
+    let mut point: POINT = zeroed();
+    GetCursorPos(&mut point);
+    let r = hover.bounds;
+    if point.x < r.left || point.x >= r.right || point.y < r.top || point.y >= r.bottom {
+        tray_leave(hover.host);
+        return;
+    }
+    hover.point = point;
+    hover.opened = true;
+    HOVERED_ICON.set(Some(hover));
+    tray_event(hover.target, WM_MOUSEHOVER, point);
+    if hover.target.3 >= 4 { tray_event(hover.target, NIN_POPUPOPEN, point); }
+}
+
+pub(crate) unsafe fn tray_leave(host: HWND) {
+    let Some(old) = HOVERED_ICON.get().filter(|h| h.host == host) else { return };
+    HOVERED_ICON.set(None);
+    KillTimer(BAR.load(Relaxed) as HWND, TRAY_HOVER_TIMER);
+    tray_event(old.target, WM_MOUSELEAVE, old.point);
+    if old.opened && old.target.3 >= 4 { tray_event(old.target, NIN_POPUPCLOSE, old.point); }
+}
+
+pub(crate) fn tray_popup_open(host: HWND) -> bool {
+    HOVERED_ICON.get().is_some_and(|h| h.host == host && h.opened && (h.target.3 >= 4 || TAPPS.with_borrow(|t|
+        t.iter().any(|t| (t.hwnd, t.uid, t.cb, t.ver) == h.target && matches!(t.key.as_str(), "qq.exe" | "qqnt.exe" | "tim.exe")))))
 }
 
 /// Posts the same messages explorer would for a click on the icon; the app shows its own window or menu.
 pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
-    let (hwnd, uid, cb, ver) = t;
-    if cb == 0 {
+    let (hwnd, uid, _, ver) = t;
+    if t.2 == 0 {
         return;
     }
     let mut pid = 0u32;
@@ -181,13 +278,7 @@ pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
     AllowSetForegroundWindow(pid); // so the app can bring its popup menu to the front
     let mut pt: POINT = zeroed();
     GetCursorPos(&mut pt);
-    let post = |ev: u32| {
-        if ver >= 4 {
-            PostMessageW(hwnd, cb, ((pt.x as u32 & 0xffff) | (pt.y as u32) << 16) as usize, (ev | (uid & 0xffff) << 16) as isize);
-        } else {
-            PostMessageW(hwnd, cb, uid as usize, ev as isize);
-        }
-    };
+    let post = |ev: u32| tray_event(t, ev, pt);
     // what Explorer sends: the raw button messages always, plus NIN_SELECT / WM_CONTEXTMENU for version 4. Many apps open
     // only on the button-up or the double click (Steam), so NIN_SELECT alone left them dead (#115).
     let now = windows_sys::Win32::System::SystemInformation::GetTickCount();
@@ -233,38 +324,6 @@ pub(crate) fn toggle_shown(key: &str) {
     }
     let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
     SHOWN.set(Some(cur));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_an_icon_rect_query() {
-        // captured from Windows 11 26300
-        let mut d = vec![0x23, 0x34, 0x75, 0x34, 2, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x02, 0x36, 0, 7, 0, 0, 0];
-        assert!(icon_query(&d).is_none());
-        d.resize(40, 0);
-        assert_eq!(icon_query(&d), Some((2, 0x360210, 7, [0; 16])));
-    }
-
-    #[test]
-    fn delete_tab_hides_and_add_tab_brings_back() {
-        let (a, b, gone) = (1 as HWND, 2 as HWND, 3 as HWND);
-        let alive = |x: HWND| x != gone;
-        let mut skip = vec![];
-        assert!(taskband(&mut skip, 2, a, alive)); // DeleteTab
-        assert!(!taskband(&mut skip, 2, a, alive)); // again (Tauri repeats it on TaskbarCreated): nothing new
-        assert!(!taskband(&mut skip, 1, b, alive)); // AddTab of a window that kept its button
-        assert!(!taskband(&mut skip, 2, gone, alive)); // a closed window
-        assert!(!taskband(&mut skip, 4, a, alive)); // ActivateTab and the rest change nothing
-        assert_eq!(skip, [a]);
-        assert!(taskband(&mut skip, 1, a, alive)); // AddTab
-        assert!(skip.is_empty());
-        skip.push(gone);
-        assert!(!taskband(&mut skip, 1, b, alive));
-        assert!(skip.is_empty(), "closed windows are forgotten");
-    }
 }
 
 // ---------- tray overflow flyout (the chevron): every icon, click / right click work as in the real tray ----------

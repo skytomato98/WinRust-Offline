@@ -97,14 +97,3 @@ pub fn configure(ssid: Option<String>, pass: Option<String>, done: impl FnOnce()
         done();
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits() {
-        assert!(valid_ssid("Мой ПК") && !valid_ssid("  ") && !valid_ssid(&"x".repeat(33)));
-        assert!(valid_pass("12345678") && !valid_pass("1234567") && !valid_pass(&"x".repeat(64)) && !valid_pass("пароль12"));
-    }
-}

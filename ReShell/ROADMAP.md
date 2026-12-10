@@ -1,3 +1,5 @@
+> Fork notice: this is an archived upstream document from [Lemxy/WinRust](https://github.com/Lemxy/WinRust). Offline behavior and removed features are documented in [the fork README](https://github.com/skytomato98/WinRust-Offline). Test suites and benchmark commands described below are not included in this fork.
+
 # ReShell: Roadmap
 
 ## Суть

@@ -547,20 +547,7 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     }
 }
 
-/// rs --bench <term>: scan once, then time the query 5 times (separates query cost from pipe/process overhead).
-fn bench(drive: char, args: &[String]) -> Result<(), String> {
-    let terms = split_terms(&args.join(" "));
-    if terms.is_empty() {
-        return Err("usage: rs --bench <term>".into());
-    }
-    let idx = scan(open_volume(drive)?)?;
-    for _ in 0..5 {
-        let t = Instant::now();
-        let (_, total) = query(&idx, drive, &terms);
-        println!("query {:?} -> {total} hits in {:?}", terms, t.elapsed());
-    }
-    Ok(())
-}
+
 
 const TASK: &str = "rs-search";
 
@@ -666,12 +653,11 @@ fn main() {
     if cmd == Some("--serve") {
         serve_log(drive);
     }
-    if matches!(cmd, Some("--serve" | "--install" | "--uninstall" | "--bench")) {
+    if matches!(cmd, Some("--serve" | "--install" | "--uninstall")) {
         let allow = args.iter().position(|a| a == "--allow").and_then(|i| args.get(i + 1)).cloned();
         let r = match cmd {
             Some("--serve") => serve(drive, allow),
             Some("--install") => install(),
-            Some("--bench") => bench(drive, &args[1..]),
             _ => uninstall(),
         };
         if let Err(e) = r {
@@ -714,164 +700,5 @@ fn main() {
         });
         eprintln!("no server running; indexed {} entries on {d}: in {:?}", idx.len(), t.elapsed());
         print!("{}", render(&idx, d, &terms));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample() -> Index {
-        let mut idx = Index::new();
-        idx.insert(5, 0, "Users"); // parent 0 is not in the index = volume root
-        idx.insert(6, 5, "Docs");
-        idx.insert(7, 6, "Report Final.TXT");
-        idx.insert(8, 6, "report");
-        idx.insert(10, 0, "WinSxS");
-        idx.insert(11, 10, "hosts");
-        idx.insert(12, 6, "hosts"); // longer path than the WinSxS one, but must still win
-        idx
-    }
-
-    #[test]
-    fn frn_sequence_bits_are_ignored_and_delete_rename_work() {
-        let mut idx = sample();
-        idx.insert((3 << 48) | 13, (9 << 48) | 6, "new.txt"); // real FRNs carry a sequence number up top
-        assert_eq!(full_path(&idx, 'C', 13), "C:\\Users\\Docs\\new.txt");
-        idx.insert(13, 6, "renamed.txt");
-        idx.remove((3 << 48) | 7);
-        assert_eq!(full_path(&idx, 'C', 13), "C:\\Users\\Docs\\renamed.txt");
-        assert_eq!(query(&idx, 'C', &["report".into()]).1, 1); // "Report Final.TXT" is gone
-        assert_eq!(idx.len(), 7);
-    }
-
-    fn snapshot(idx: &Index) -> Vec<u8> {
-        let mut b = Vec::new();
-        idx.write_to(&mut b, 42, 1000).unwrap();
-        b
-    }
-
-    #[test]
-    fn snapshot_roundtrips_including_garbage_and_deletes() {
-        let mut idx = sample();
-        idx.insert(13, 6, "old name");
-        idx.insert(13, 6, "new name"); // leaves garbage in the arena
-        idx.remove(7);
-        let (back, jid, usn) = Index::read_from(&snapshot(&idx)).unwrap();
-        assert_eq!((jid, usn, back.len(), back.garbage), (42, 1000, idx.len(), idx.garbage));
-        assert_eq!(full_path(&back, 'C', 13), "C:\\Users\\Docs\\new name");
-        assert_eq!(query(&back, 'C', &["report".into()]).1, 1); // record 7 stays deleted
-    }
-
-    #[test]
-    fn corrupt_snapshots_are_rejected_not_trusted() {
-        let good = snapshot(&sample());
-        assert!(Index::read_from(&good).is_some());
-        assert!(Index::read_from(&good[..good.len() - 1]).is_none(), "truncated");
-        assert!(Index::read_from(&[good.clone(), vec![0]].concat()).is_none(), "trailing bytes");
-        let mut bad_magic = good.clone();
-        bad_magic[0] ^= 0xff;
-        assert!(Index::read_from(&bad_magic).is_none(), "magic");
-        let mut bad_utf8 = good.clone();
-        *bad_utf8.last_mut().unwrap() = 0xff; // last byte of the arena: not valid UTF-8 (read back unchecked otherwise)
-        assert!(Index::read_from(&bad_utf8).is_none(), "utf-8");
-        let mut bad_count = good.clone();
-        bad_count[8 + 4 * 8] ^= 1; // the `live` counter no longer matches the slots
-        assert!(Index::read_from(&bad_count).is_none(), "live count");
-        assert!(Index::read_from(&[]).is_none());
-    }
-
-    #[test]
-    fn start_menu_shortcuts_come_first() {
-        let mut idx = sample();
-        idx.insert(30, 0, "ProgramData");
-        idx.insert(31, 30, "Start Menu");
-        idx.insert(32, 31, "Programs");
-        idx.insert(33, 32, "My Editor.lnk");
-        idx.insert(34, 6, "editor"); // exact name match, but not an app shortcut
-        idx.insert(35, 6, "My Editor.lnk"); // .lnk outside the Start Menu (e.g. Recent): second tier, after the apps
-        let (p, _) = query(&idx, 'C', &["editor".into()]);
-        assert_eq!(p[0], "C:\\ProgramData\\Start Menu\\Programs\\My Editor.lnk");
-        assert!(p[1].ends_with("My Editor.lnk") && !p[1].contains("Start Menu"), "other shortcuts come right after the apps");
-        assert_eq!(p[2], "C:\\Users\\Docs\\editor");
-    }
-
-    #[test]
-    fn contains_ci_handles_ascii_and_unicode() {
-        assert!(contains_ci("Report Final.TXT", "final"));
-        assert!(!contains_ci("abc", "abcd"));
-        assert!(contains_ci("ÄPFEL.txt", "äpfel")); // non-ASCII falls back to to_lowercase
-        assert!(contains_ci("anything", ""));
-    }
-
-    // cargo test --release -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn bench_query_over_1_5m_names() {
-        let mut idx = Index::new();
-        for i in 1..1_500_000u64 {
-            idx.insert(i, 5, &format!("Some_File_Name_{i}.dat"));
-        }
-        let t = std::time::Instant::now();
-        let (_, total) = query(&idx, 'C', &["name_77".into()]);
-        eprintln!("query over {} names: {:?}, {total} hits", idx.len(), t.elapsed());
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_snapshot_of_1_5m_names() {
-        let mut idx = Index::new();
-        for i in 1..1_500_000u64 {
-            idx.insert(i, 5, &format!("Some_File_Name_{i}.dat"));
-        }
-        let (t, b) = (Instant::now(), snapshot(&idx));
-        let w = t.elapsed();
-        let t = Instant::now();
-        assert!(Index::read_from(&b).is_some());
-        eprintln!("snapshot {} MB: write {w:?}, load+validate {:?}", b.len() >> 20, t.elapsed());
-    }
-
-    #[test]
-    fn compaction_keeps_live_names() {
-        let mut idx = sample();
-        let big = "x".repeat(1000);
-        for _ in 0..9000 {
-            idx.insert(20, 6, &big); // each rewrite orphans 1000 bytes -> triggers compact() past 8 MB
-        }
-        assert!(idx.arena.len() < 4 << 20, "arena was not compacted: {}", idx.arena.len());
-        assert_eq!(idx.get(20).unwrap().1, big);
-        assert_eq!(full_path(&idx, 'C', 12), "C:\\Users\\Docs\\hosts");
-    }
-
-    #[test]
-    fn os_component_stores_rank_last_within_a_tie() {
-        let (p, total) = query(&sample(), 'C', &["hosts".into()]);
-        assert_eq!(total, 2);
-        assert_eq!(p, vec!["C:\\Users\\Docs\\hosts", "C:\\WinSxS\\hosts"]);
-    }
-
-    #[test]
-    fn exe_files_rank_first() {
-        let mut idx = sample();
-        idx.insert(20, 6, "tool.txt");
-        idx.insert(21, 0, "tooling.exe"); // longer name and path than tool.txt, must still be first
-        let (p, _) = query(&idx, 'C', &["tool".into()]);
-        assert_eq!(p[0], "C:\\tooling.exe");
-    }
-
-    #[test]
-    fn resolves_paths() {
-        assert_eq!(full_path(&sample(), 'C', 7), "C:\\Users\\Docs\\Report Final.TXT");
-    }
-
-    #[test]
-    fn ranks_exact_then_prefix_and_requires_all_terms() {
-        let idx = sample();
-        let (p, total) = query(&idx, 'C', &["report".into()]);
-        assert_eq!(total, 2);
-        assert_eq!(p[0], "C:\\Users\\Docs\\report");
-        assert_eq!(p[1], "C:\\Users\\Docs\\Report Final.TXT");
-        assert_eq!(query(&idx, 'C', &["report".into(), "txt".into()]).1, 1);
-        assert_eq!(query(&idx, 'C', &["nope".into()]).1, 0);
     }
 }

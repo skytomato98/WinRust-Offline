@@ -1,3 +1,5 @@
+> Fork notice: this is an archived upstream document from [Lemxy/WinRust](https://github.com/Lemxy/WinRust). Offline behavior and removed features are documented in [the fork README](https://github.com/skytomato98/WinRust-Offline). Test suites and benchmark commands described below are not included in this fork.
+
 # chrome-rs: roadmap and status
 
 Status as of 2026-11-15 (M1, M2, M3 and M4 done). Legend: **[x]** done and covered by a test or a corpus page, **[~]** partly done (the limit is stated), **[ ]** not done.

@@ -192,21 +192,3 @@ pub fn adapters() -> Vec<Adapter> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn real_adapters_have_names_and_directx() {
-        if std::env::var_os("CI").is_some() {
-            return; // GitHub's VMs have no GPU (DXGI lists no adapter)
-        }
-        let a = adapters();
-        assert!(!a.is_empty(), "DXGI должен вернуть хотя бы один адаптер");
-        for g in &a {
-            eprintln!("{g:?} temp={:?}", temperature(g.luid));
-            assert!(!g.name.is_empty() && g.dx.starts_with("DirectX"), "{g:?}");
-        }
-    }
-}

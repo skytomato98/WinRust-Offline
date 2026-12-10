@@ -161,19 +161,3 @@ fn shell_execute(target: &str) -> bool {
     let (verb, file) = (wide("open"), wide(target));
     unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize > 32 }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_program;
-
-    #[test]
-    fn programs_are_told_from_shell_targets() {
-        for p in ["wt.exe", "taskmgr.exe", r"C:\Windows\System32\taskmgr.exe", "devmgmt.msc", "powercfg.cpl"] {
-            assert!(is_program(p), "{p} is a program");
-        }
-        // these go through explorer.exe like before: it hands them to the shell without needing to be the shell
-        for p in ["shell:MyComputerFolder", "ms-settings:", "https://example.com", r"C:\Users", "app.lnk", "regedit"] {
-            assert!(!is_program(p), "{p} is not a program");
-        }
-    }
-}

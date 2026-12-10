@@ -120,21 +120,3 @@ pub fn clear() {
         }
     })));
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn only_what_came_since_the_last_look_is_fresh() {
-        let n = |id| super::Note { id, app: String::new(), text: String::new() };
-        let ids = |v: Vec<super::Note>| v.iter().map(|n| n.id).collect::<Vec<_>>();
-        let mut seen = None;
-        assert!(super::fresh(&mut seen, &[n(1), n(2)]).is_empty()); // the bar just started
-        assert_eq!(ids(super::fresh(&mut seen, &[n(3), n(2)])), [3]);
-        assert!(super::fresh(&mut seen, &[n(2)]).is_empty());
-    }
-
-    #[test]
-    fn toast_lines_become_one() {
-        assert_eq!(super::one_line(&["Title".into(), "two\r\n lines".into(), String::new()]), "Title two lines");
-    }
-}

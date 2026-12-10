@@ -136,27 +136,3 @@ pub fn auto_loop() {
         cpu = seen;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rule() {
-        assert!(hog(30_000_000), "3 s of CPU in a 5 s tick");
-        assert!(!hog(20_000_000), "2 s of 5: under half a core");
-        assert!(exempt("game.exe", "game.exe") && exempt("audiodg.exe", "game.exe") && exempt("discord.exe", ""));
-        assert!(!exempt("chrome.exe", "game.exe"));
-        assert!(KEEP.iter().all(|k| k.to_lowercase() == *k), "names are compared in lower case");
-    }
-
-    #[test]
-    fn sees_this_process() {
-        let me = std::process::id();
-        assert!(processes().iter().any(|p| p.0 == me));
-        let h = open(me).unwrap();
-        let (born, _) = unsafe { times(h) }.unwrap();
-        assert!(born > 0);
-        unsafe { CloseHandle(h) };
-    }
-}

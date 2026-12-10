@@ -291,34 +291,3 @@ pub fn open(uri: &str) {
     let uri = uri.to_string();
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::own_page;
-
-    #[test]
-    fn lent_marker_lives_as_long_as_its_handle() {
-        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::CreateMutexW};
-        let h = unsafe { CreateMutexW(std::ptr::null(), 0, super::w(super::LENT).as_ptr()) };
-        assert!(!h.is_null());
-        assert!(super::explorer_lent());
-        unsafe { CloseHandle(h) };
-        assert!(!super::explorer_lent(), "gone with the last handle (no Settings page is open during the test)");
-    }
-
-    #[test]
-    fn only_exact_addresses_go_to_rust_settings() {
-        assert_eq!(own_page("ms-settings:"), Some("display"));
-        assert_eq!(own_page("MS-Settings:Sound"), Some("sound"));
-        assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
-        assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
-        assert_eq!(own_page("ms-settings:network-status"), Some("network"));
-        assert_eq!(own_page("ms-settings:personalization-background"), None);
-        assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));
-        assert_eq!(own_page("ms-settings:bluetooth"), Some("bluetooth"));
-        assert_eq!(own_page("ms-settings:network-mobilehotspot"), Some("network"));
-        assert_eq!(own_page("ms-settings:windowsupdate"), Some("update"));
-        assert_eq!(own_page("ms-settings:easeofaccess"), None);
-        assert_eq!(own_page("ms-settings:sound; calc"), None);
-    }
-}

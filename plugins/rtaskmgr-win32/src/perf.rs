@@ -420,36 +420,3 @@ pub fn mem_info() -> MemInfo {
 pub fn uptime_secs() -> u64 {
     unsafe { winapi::um::sysinfoapi::GetTickCount64() / 1000 }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn luid_is_parsed_from_counter_instance_names() {
-        assert_eq!(parse_luid("pid_4_luid_0x00000000_0x0000E4F8_phys_0_eng_0_engtype_3D"), Some((0xE4F8, 0)));
-        assert_eq!(parse_luid("luid_0x00000001_0x0000F4C0_phys_0"), Some((0xF4C0, 1)));
-        assert_eq!(parse_luid("no luid here"), None);
-    }
-
-    #[test]
-    fn pdh_counters_work_and_system_info_is_sane() {
-        let mut p = Perf::new().expect("PDH доступен");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        let s = p.sample();
-        assert!((0.0..=100.0).contains(&s.disk_active));
-        assert!((0.0..=100.0).contains(&s.gpu_total));
-        let i = static_info();
-        assert!(i.base_mhz > 500 && i.sockets >= 1 && i.l2 > 0, "base={} sockets={} l2={}", i.base_mhz, i.sockets, i.l2);
-        let m = mem_info();
-        assert!(m.processes > 10 && m.threads > m.processes && m.commit_limit > 0);
-        assert!(uptime_secs() > 10);
-        assert!(!s.disks.is_empty(), "PhysicalDisk(*) должен вернуть хотя бы один диск");
-        assert!(s.disks.iter().any(|d| d.letters.contains("C:")), "{:?}", s.disks);
-        assert!(s.mem_free > 0 && s.mem_standby > 0, "состав памяти: free={} standby={}", s.mem_free, s.mem_standby);
-        eprintln!("disks={:?}\nnics={:?}\ngpus={:?}\nmem mod={}MB standby={}MB free={}MB", s.disks, s.nics.iter().map(|n| &n.name).collect::<Vec<_>>(), s.gpus, s.mem_modified >> 20, s.mem_standby >> 20, s.mem_free >> 20);
-        eprintln!("base={}MHz perf={:.0}% sockets={} L1={}K L2={}K L3={}K virt={} gpu='{}'", i.base_mhz, s.cpu_perf, i.sockets, i.l1 / 1024, i.l2 / 1024, i.l3 / 1024, i.virt, i.gpu_name);
-        eprintln!("disk active={:.0}% rd={:.0} wr={:.0} lat={:.2}ms | gpu={:.0}% ded={}MB shr={}MB pids={} | net={:?} util={:.2}%", s.disk_active, s.disk_read, s.disk_write, s.disk_ms, s.gpu_total, s.gpu_ded >> 20, s.gpu_shr >> 20, s.gpu_by_pid.len(), s.net, s.net_util);
-        eprintln!("commit={}/{}MB cache={}MB paged={}MB nonpaged={}MB procs={} threads={} handles={}", m.commit_total >> 20, m.commit_limit >> 20, m.cache >> 20, m.paged >> 20, m.nonpaged >> 20, m.processes, m.threads, m.handles);
-    }
-}

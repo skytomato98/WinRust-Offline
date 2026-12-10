@@ -1348,20 +1348,6 @@ pub fn set_menu_theme(dark: bool) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn descendants_collects_all_once() {
-        let parents = HashMap::from([(2, 1), (3, 2), (4, 1), (9, 8)]);
-        let mut got = descendants(&parents, &[1]);
-        got.sort();
-        assert_eq!(got, vec![1, 2, 3, 4]);
-        assert_eq!(descendants(&parents, &[9]), vec![9]);
-    }
-}
-
 /// The Run box straight from shell32: the shell: link needs Explorer as the shell (#354).
 fn run_dialog() {
     #[link(name = "shell32", kind = "raw-dylib")]

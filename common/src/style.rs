@@ -603,65 +603,6 @@ pub fn icon_face() -> &'static str {
     F.get_or_init(|| if font_file("SegoeIcons.ttf") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_round_trip_and_junk_is_normal() {
-        for s in ALL {
-            assert_eq!(Style::parse(s.name()), s);
-        }
-        assert_eq!(Style::parse(" Tiling\r\n"), Style::Tiling);
-        assert_eq!(Style::parse(""), Style::Normal);
-        assert_eq!(Style::parse("neon"), Style::Normal);
-        assert_eq!(PALS.len(), ALL.len());
-    }
-
-    #[test]
-    fn hash_is_stable_and_in_range() {
-        assert_eq!(hash(3, 4, 1), hash(3, 4, 1));
-        assert!((0..50).all(|i| (0.0..=1.0).contains(&hash(i, -i, 2))));
-        assert_eq!(mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5), rgb(100, 50, 25));
-    }
-
-    #[test]
-    fn theme_line_round_trips() {
-        let mut c = [u32::MAX; 7];
-        c[0] = rgb(1, 2, 3);
-        c[4] = rgb(250, 128, 0);
-        let t = Theme { name: "Ночь\tтест".into(), style: Style::Ruby, colors: c, opacity: 70 };
-        let back = Theme::parse(&t.line()).unwrap();
-        assert_eq!(back.name, "Ночь тест");
-        assert_eq!((back.style, back.colors, back.opacity), (Style::Ruby, c, 70));
-        assert_eq!(Theme::parse("a\tnormal\t5\t").unwrap().opacity, 30);
-        assert!(Theme::parse("").is_none() && Theme::parse("x\tnormal").is_none());
-        let mut one = [u32::MAX; 7];
-        one[0] = rgb(1, 2, 3);
-        assert_eq!(parse_colors("bg=010203\nzz=1;text=GG"), one);
-    }
-
-    #[test]
-    fn side_parses_and_defaults_to_bottom() {
-        assert_eq!(Side::parse(" Left
-"), Side::Left);
-        assert_eq!(Side::parse("right"), Side::Right);
-        assert_eq!(Side::parse("TOP"), Side::Top);
-        assert_eq!(Side::Top.name(), "top");
-        assert_eq!(Side::parse(""), Side::Bottom);
-        assert_eq!(Side::parse("unknown"), Side::Bottom);
-    }
-
-    #[test]
-    fn icon_size_accepts_menu_choices_only() {
-        assert_eq!(valid_icon_size(50), Some(50));
-        assert_eq!(valid_icon_size(60), Some(60));
-        assert_eq!(valid_icon_size(100), Some(100));
-        assert_eq!(valid_icon_size(55), None);
-        assert_eq!(valid_icon_size(0), None);
-    }
-}
-
 fn size_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("bar-size.txt"))
 }

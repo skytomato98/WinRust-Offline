@@ -601,19 +601,6 @@ pub fn boot_hint(log: &crate::startup::BootLog) -> Option<String> {
     Some(t)
 }
 
-#[cfg(test)]
-mod boot_tests {
-    #[test]
-    fn boot_hint_text() {
-        let mut log = crate::startup::BootLog::default();
-        assert_eq!(super::boot_hint(&log), None);
-        log.boots = vec![("2026-11-20 08:15".into(), 41_000, 15_000), ("2026-11-19 09:00".into(), 52_400, 18_000)];
-        log.slow = vec![("onedrive.exe".into(), "Microsoft OneDrive".into(), 2100)];
-        let h = super::boot_hint(&log).unwrap();
-        assert!(h.contains("последняя 41 с") && h.contains("Предыдущие: 52 с") && h.contains("Microsoft OneDrive (+2,1 с)"), "{h}");
-    }
-}
-
 /// Размер системного диска, байт.
 fn disk_capacity() -> u64 {
     use sysinfo::Disks;
@@ -624,32 +611,4 @@ fn disk_capacity() -> u64 {
 
 pub fn process_cmd(d: &Data, pid: u32) -> String {
     d.sys.process(Pid::from_u32(pid)).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn series_keeps_only_cap_points() {
-        let mut q = VecDeque::new();
-        for i in 0..(CAP + 30) {
-            push(&mut q, i as f32);
-        }
-        assert_eq!(q.len(), CAP);
-        assert_eq!(*q.front().unwrap(), 30.0);
-    }
-
-    #[test]
-    fn refresh_fills_processes_and_series() {
-        let mut d = Data::new(store::Settings::default());
-        d.refresh();
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        d.refresh();
-        assert!(d.procs.len() > 20);
-        assert!(d.procs.iter().any(|p| p.pid == std::process::id()));
-        assert_eq!(d.series.cpu.len(), 1); // первый замер отбрасывается
-        assert!(d.meminfo.processes > 0);
-        assert!(!d.hints().is_empty());
-    }
 }

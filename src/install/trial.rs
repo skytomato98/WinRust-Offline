@@ -2,7 +2,6 @@
 //! installed: no tasks, no Run keys, no services, no files left in Program Files.
 use crate::*;
 
-
 fn title() -> &'static str {
     t!("WinRust: пробный режим", "WinRust trial", ja: "WinRust: 試用", pt: "WinRust: teste", zh: "WinRust 试用")
 }
@@ -50,4 +49,3 @@ pub(crate) fn minutes(arg: Option<&str>) -> Option<u64> {
         Some(a) => a.parse().ok().filter(|m| (1..=120).contains(m)),
     }
 }
-

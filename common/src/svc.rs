@@ -74,15 +74,3 @@ pub fn stop(name: &str) -> bool {
     })
     .unwrap_or(false)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reads_live_services() {
-        // the RPC endpoint mapper is always there and always automatic
-        assert_eq!(super::start_mode("RpcEptMapper"), Some("auto"));
-        assert_eq!(super::start_mode("no-such-service-winrust"), None);
-        assert!(!super::set_start("no-such-service-winrust", "demand"));
-        assert!(!super::set_start("RpcEptMapper", "sometimes"), "unknown mode is refused before anything is opened");
-    }
-}
