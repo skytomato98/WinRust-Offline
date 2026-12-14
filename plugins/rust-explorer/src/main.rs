@@ -24,6 +24,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, Invalida
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
+mod shelltask; // blocking Shell actions in OLE worker apartments; completion returns to the UI
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod menu; // the folder's own menu, painted in our colours
 mod preview; // the picture next to the pointer over pictures and videos
@@ -151,6 +152,7 @@ fn desk_bottom() -> i32 {
 }
 const THUMB: i32 = 96;
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
+const WM_OPENZIP: u32 = WM_APP + 12; // extracted nested archive -> UI: wp = Box<PathBuf>
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
 static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf)>> = std::sync::OnceLock::new();
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -358,11 +360,16 @@ fn is_pic(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-fn properties(path: &PathBuf) {
+fn properties(h: HWND, path: &PathBuf) {
+    let path = path.clone();
+    shelltask::spawn(h as isize, false, move || { properties_now(&path); Ok(()) });
+}
+
+fn properties_now(path: &PathBuf) {
     let (f, v) = (w(&path.to_string_lossy()), w("properties"));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    sei.fMask = 0x0C; // SEE_MASK_INVOKEIDLIST
+    sei.fMask = 0x0C | 0x100; // SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC (worker lifetime)
     sei.lpVerb = v.as_ptr(); sei.lpFile = f.as_ptr(); sei.nShow = SW_SHOW;
     unsafe { ShellExecuteExW(&mut sei) };
 }
@@ -455,28 +462,47 @@ fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 
 /// Enter / double click on a row.
 unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
-    // a file inside a zip: a real copy in the temp folder first
-    let p = match zip_names(std::slice::from_ref(&p)) {
-        Some((arc, names)) if !is_dir => match materialize(&arc, &names) {
-            Ok(mut v) => v.remove(0),
-            Err(e) => return warn(h, &e),
-        },
-        _ => p,
-    };
     if is_bin(&p) { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg("--bin").spawn(); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir { load(h, p) }
-    else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
-    else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file() { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
-    else if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) { let _ = std::process::Command::new(exe).arg(&p).spawn(); }
+    else if sh::is_portable(&p) { if let Err(e) = sh::open_portable(h, &p) { warn(h, &e.to_string()); } }
+    else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && zipx::split_zip(&p).is_some_and(|(_, inner)| inner.is_empty()) { load(h, p) }
     else {
-        // like Explorer: the exe starts in its own folder (games look for files next to it)
-        let dir = p.parent().map(|d| w(&d.to_string_lossy()));
-        let before = sh::top_windows();
-        unsafe { ShellExecuteW(h, ptr::null(), w(&p.to_string_lossy()).as_ptr(), ptr::null(), dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()), SW_SHOWNORMAL) };
-        // an unassociated file makes Windows show its "How do you want to open this file?" chooser, which lands partly off
-        // screen without Explorer as the shell (#191): pull it back in, as the context menu's own dialogs already are
-        sh::keep_on_screen(before);
+        let owner = h as isize;
+        shelltask::spawn(owner, false, move || {
+            let p = match zip_names(std::slice::from_ref(&p)) {
+                Some((arc, names)) => materialize(&arc, &names)?.remove(0),
+                None => p,
+            };
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file() {
+                let path = Box::into_raw(Box::new(p));
+                if unsafe { PostMessageW(owner as _, WM_OPENZIP, path as usize, 0) } == 0 {
+                    unsafe { drop(Box::from_raw(path)); }
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
+                return Ok(());
+            }
+            if let Some(exe) = tool("photoview").filter(|_| is_pic(&p)) {
+                std::process::Command::new(exe).arg(&p).spawn().map_err(|e| e.to_string())?;
+            } else {
+                // Wait for Shell dispatch on the worker, never for the launched process to exit.
+                let dir = p.parent().map(|d| w(&d.to_string_lossy()));
+                let before = sh::top_windows();
+                let file = w(&p.to_string_lossy());
+                let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+                sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+                sei.fMask = 0x100 | 0x400; // SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
+                sei.hwnd = owner as _;
+                sei.lpFile = file.as_ptr();
+                sei.lpDirectory = dir.as_ref().map_or(ptr::null(), |d| d.as_ptr());
+                sei.nShow = SW_SHOWNORMAL;
+                let ok = unsafe { ShellExecuteExW(&mut sei) };
+                let error = (ok == 0).then(std::io::Error::last_os_error);
+                sh::keep_on_screen(before);
+                if let Some(e) = error { return Err(e.to_string()); }
+            }
+            Ok(())
+        });
     }
 }
 
@@ -538,6 +564,11 @@ fn ps_cd(dir: &str) -> String {
 /// cmd or Windows PowerShell as administrator in `dir` (UAC asks), by full path from System32. An elevated System32
 /// program starts in System32 whatever folder is asked for, so the folder goes in its arguments.
 fn open_admin(h: HWND, dir: &Path, ps: bool) {
+    let (owner, dir) = (h as isize, dir.to_path_buf());
+    shelltask::spawn(owner, false, move || { open_admin_now(owner as _, &dir, ps); Ok(()) });
+}
+
+fn open_admin_now(h: HWND, dir: &Path, ps: bool) {
     let mut sys = [0u16; 260];
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(sys.as_mut_ptr(), 260) } as usize;
     if n == 0 || n >= sys.len() { return; }
@@ -547,6 +578,7 @@ fn open_admin(h: HWND, dir: &Path, ps: bool) {
     let (f, a, v, cwd) = (w(&exe.to_string_lossy()), w(&args), w("runas"), w(&d));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = 0x100; // SEE_MASK_NOASYNC: finish Shell dispatch before the worker exits
     sei.hwnd = h;
     sei.lpVerb = v.as_ptr(); sei.lpFile = f.as_ptr(); sei.lpParameters = a.as_ptr(); sei.lpDirectory = cwd.as_ptr(); sei.nShow = SW_SHOWNORMAL;
     unsafe { ShellExecuteExW(&mut sei) }; // "No" in the prompt: nothing opens, nothing to report
@@ -802,7 +834,7 @@ unsafe fn bg_menu(h: HWND) {
             return;
         }
         3 => paste(h, &dir),
-        5 => properties(&dir),
+        5 => properties(h, &dir),
         _ => {}
     }
     if id != 0 { reload(h); }
@@ -1367,13 +1399,17 @@ mod sh {
     /// Opens a file on a device with its default app (the shell copies it out first, as Explorer does).
     pub fn open_portable(h: *mut c_void, p: &PathBuf) -> Result<()> {
         let it = ITEMS.with_borrow(|m| m.get(p).cloned()).ok_or(Error::empty())?;
-        unsafe {
-            let pidl = SHGetIDListFromObject(&it)?;
-            let mut ei = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST, hwnd: HWND(h), lpIDList: pidl as *mut c_void, nShow: SW_SHOWNORMAL.0, ..Default::default() };
+        let it = AgileReference::new(&it)?;
+        let owner = h as isize;
+        super::shelltask::spawn(owner, false, move || unsafe {
+            let it = it.resolve().map_err(|e| e.to_string())?;
+            let pidl = SHGetIDListFromObject(&it).map_err(|e| e.to_string())?;
+            let mut ei = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, hwnd: HWND(owner as _), lpIDList: pidl as *mut c_void, nShow: SW_SHOWNORMAL.0, ..Default::default() };
             let r = ShellExecuteExW(&mut ei);
             CoTaskMemFree(Some(pidl as *const c_void));
-            r
-        }
+            r.map_err(|e| e.to_string())
+        });
+        Ok(())
     }
 
     fn wide(p: &PathBuf) -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() }
@@ -1386,19 +1422,55 @@ mod sh {
         }
     }
 
-    /// Pastes what is on the clipboard but has no path: files copied from a phone (#160).
-    pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<()> {
-        unsafe {
-            let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-            fo.SetOwnerWindow(HWND(h))?;
-            fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
-            fo.CopyItems(&OleGetClipboard()?, &item(to)?)?;
-            fo.PerformOperations()
-        }
+    /// Portable items belong to the UI apartment; marshal references rather than
+    /// transferring raw COM pointers or looking up its thread-local cache on a worker.
+    fn worker_items(paths: &[PathBuf]) -> Result<Vec<(PathBuf, AgileReference<IShellItem>)>> {
+        paths.iter().filter(|p| is_portable(p)).map(|p| {
+            let it = item(p)?;
+            Ok((p.clone(), AgileReference::new(&it)?))
+        }).collect()
     }
 
-    /// Copy / move into `to`, or recycle. Must not be called while ST is borrowed (the shell pumps messages).
+    fn with_items<T>(items: Vec<(PathBuf, AgileReference<IShellItem>)>, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        struct ClearItems;
+        impl Drop for ClearItems { fn drop(&mut self) { ITEMS.with_borrow_mut(|m| m.clear()); } }
+        let _clear = ClearItems; // release proxies before OleUninitialize, including unwind paths
+        (|| {
+            for (p, it) in items {
+                let it = it.resolve()?;
+                ITEMS.with_borrow_mut(|m| m.insert(p, it));
+            }
+            f()
+        })()
+    }
+
+    /// Capture the clipboard now; another copy while the worker starts must not change this paste.
+    pub fn paste_items(h: *mut c_void, to: &PathBuf) -> Result<()> {
+        let data = AgileReference::new(&unsafe { OleGetClipboard()? })?;
+        let items = worker_items(std::slice::from_ref(to))?;
+        let (owner, to) = (h as isize, to.clone());
+        super::shelltask::spawn(owner, true, move || with_items(items, || unsafe {
+            let data = data.resolve()?;
+            let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            fo.SetOwnerWindow(HWND(owner as _))?;
+            fo.SetOperationFlags(FOF_RENAMEONCOLLISION)?;
+            fo.CopyItems(&data, &item(&to)?)?;
+            fo.PerformOperations()
+        }).map_err(|e| e.to_string()));
+        Ok(())
+    }
+
+    /// Queue a shell operation using a snapshot of the selection and destination.
     pub fn fileop(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
+        let mut paths = from.to_vec();
+        if !matches!(op, Op::Delete) { paths.push(to.clone()); }
+        let items = worker_items(&paths)?;
+        let (owner, from, to) = (h as isize, from.to_vec(), to.clone());
+        super::shelltask::spawn(owner, true, move || with_items(items, || fileop_now(owner as _, op, &from, &to)).map_err(|e| e.to_string()));
+        Ok(())
+    }
+
+    fn fileop_now(h: *mut c_void, op: Op, from: &[PathBuf], to: &PathBuf) -> Result<()> {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
@@ -1419,6 +1491,13 @@ mod sh {
     /// Rename through the shell: a file in use gets its "Try again" box and a taken name is asked about (#385).
     /// Like `fileop`, not while ST is borrowed.
     pub fn rename(h: *mut c_void, from: &PathBuf, new: &str) -> Result<()> {
+        let items = worker_items(std::slice::from_ref(from))?;
+        let (owner, from, new) = (h as isize, from.clone(), new.to_owned());
+        super::shelltask::spawn(owner, true, move || with_items(items, || rename_now(owner as _, &from, &new)).map_err(|e| e.to_string()));
+        Ok(())
+    }
+
+    fn rename_now(h: *mut c_void, from: &PathBuf, new: &str) -> Result<()> {
         unsafe {
             let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             fo.SetOwnerWindow(HWND(h))?;
@@ -1602,14 +1681,77 @@ mod sh {
         });
     }
 
+    fn command_verb(cm: &IContextMenu, id: u32) -> Option<String> {
+        let mut text = [0u16; 512];
+        unsafe { cm.GetCommandString(id as usize, GCS_VERBW, None, PSTR(text.as_mut_ptr() as _), text.len() as u32).ok()?; }
+        let len = text.iter().position(|&c| c == 0)?;
+        (len != 0).then(|| String::from_utf16_lossy(&text[..len]))
+    }
+
+    struct MenuGuard(HMENU);
+    impl Drop for MenuGuard {
+        fn drop(&mut self) { unsafe { let _ = DestroyMenu(self.0); } }
+    }
+
+    /// Recreate commands with a canonical verb in the worker apartment. Marshaling
+    /// the original menu would otherwise send their execution straight back to the UI.
+    /// Dynamic extension entries without a verb retain their exact original COM object.
+    fn invoke_background(h: *mut c_void, paths: &[PathBuf], cm: &IContextMenu, id: u32, pt: POINT, flags: u32) -> Result<()> {
+        let verb = command_verb(cm, id);
+        // OLE clipboard ownership must outlive the command. Keep copy/cut on
+        // the long-lived UI apartment instead of losing its data on worker exit.
+        if matches!(verb.as_deref(), Some("copy" | "cut")) {
+            return clip_set(h, paths, verb.as_deref() == Some("cut"));
+        }
+        let original = if verb.is_none() { Some(AgileReference::new(cm)?) } else { None };
+        let items = worker_items(paths)?;
+        let (owner, paths, point) = (h as isize, paths.to_vec(), (pt.x, pt.y));
+        super::shelltask::spawn(owner, true, move || with_items(items, || unsafe {
+            let hwnd = HWND(owner as _);
+            let mut menu = None;
+            let (cm, command) = if let Some(verb) = verb {
+                let cm: IContextMenu = ui(hwnd, &paths)?;
+                let m = MenuGuard(CreatePopupMenu()?);
+                let queried = cm.QueryContextMenu(m.0, 0, 1, 0x7FFF, flags);
+                queried.ok()?;
+                let count = queried.0 as u32 & 0xFFFF;
+                hide_system_zip(&cm, m.0);
+                // Verify the chosen command; extension menus may change between queries.
+                let command = if command_verb(&cm, id).as_deref() == Some(&verb) { id }
+                    else { (0..count).find(|&i| command_verb(&cm, i).as_deref() == Some(&verb)).ok_or_else(|| Error::from_hresult(E_FAIL))? };
+                menu = Some(m);
+                (cm, command)
+            } else {
+                (original.as_ref().ok_or_else(Error::empty)?.resolve()?, id)
+            };
+            let ci = CMINVOKECOMMANDINFOEX {
+                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                fMask: CMIC_MASK_PTINVOKE | SEE_MASK_NOASYNC, // CMIC_MASK_NOASYNC has the same value
+                hwnd,
+                lpVerb: PCSTR(command as usize as *const u8),
+                nShow: SW_SHOWNORMAL.0,
+                ptInvoke: POINT { x: point.0, y: point.1 },
+                ..Default::default()
+            };
+            let before = top_windows();
+            let result = cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO);
+            keep_on_screen(before);
+            drop(menu);
+            result
+        }).map_err(|e| e.to_string()));
+        Ok(())
+    }
+
     pub fn show(h: *mut c_void, paths: &[PathBuf], extra: &[(u32, &str)]) -> Result<Option<u32>> {
         unsafe {
             let hwnd = HWND(h);
             let cm: IContextMenu = ui(hwnd, paths)?;
-            let menu = CreatePopupMenu()?;
+            let menu = MenuGuard(CreatePopupMenu()?);
+            let menu = menu.0;
             // Shift: the extended verbs like in Explorer, "Copy as path" among them (#239)
             let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0; // VK_SHIFT
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).ok()?;
+            let flags = if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL };
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, flags).ok()?;
             hide_system_zip(&cm, menu);
             if !extra.is_empty() {
                 let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
@@ -1624,25 +1766,9 @@ mod sh {
             let id = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, pt.x, pt.y, hwnd, None).0;
             CM2.set(None);
             if extra.iter().any(|e| e.0 as i32 == id) {
-                DestroyMenu(menu)?;
                 return Ok(Some(id as u32));
             }
-            if id > 0 {
-                // ptInvoke: without it dialogs the shell opens ("Open with" > choose another app) land off screen
-                let ci = CMINVOKECOMMANDINFOEX {
-                    cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                    fMask: CMIC_MASK_PTINVOKE,
-                    hwnd,
-                    lpVerb: PCSTR((id - 1) as usize as *const u8),
-                    nShow: SW_SHOWNORMAL.0,
-                    ptInvoke: pt,
-                    ..Default::default()
-                };
-                let before = top_windows();
-                cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO)?;
-                keep_on_screen(before);
-            }
-            DestroyMenu(menu)?;
+            if id > 0 { invoke_background(h, paths, &cm, (id - 1) as u32, pt, flags)?; }
             Ok(None)
         }
     }
@@ -1774,7 +1900,9 @@ mod sh {
             if super::is_bin(&to) {
                 // onto the Recycle Bin icon: into the bin, undoable, like Explorer
                 unsafe { *e = DROPEFFECT_MOVE };
-                let _ = fileop(self.main as *mut c_void, Op::Delete, &paths, &to);
+                // OLE Drop must finish before reporting MOVE: a source may delete its
+                // data immediately afterwards. Do not queue this without async-drop negotiation.
+                let _ = fileop_now(self.main as *mut c_void, Op::Delete, &paths, &to);
                 unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
                 return Ok(());
             }
@@ -1791,7 +1919,7 @@ mod sh {
                 return Ok(());
             }
             unsafe { *e = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE } };
-            let _ = fileop(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
+            let _ = fileop_now(self.main as *mut c_void, if copy { Op::Copy } else { Op::Move }, &paths, &to);
             unsafe { let _ = PostMessageW(Some(HWND(self.main as *mut c_void)), super::WM_APP, WPARAM(0), LPARAM(0)); }
             Ok(())
         }
@@ -2522,6 +2650,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_APP => { reload(h); 0 }
             WM_SELECT => { select_row(&Box::from_raw(wp as *mut String)); 0 }
             shellwin::WM_SHELL_SELECT => { shell_select(h as isize, *Box::from_raw(lp as *mut PathBuf)); 0 }
+            WM_OPENZIP => { load(h, *Box::from_raw(wp as *mut PathBuf)); 0 }
+            shelltask::DONE => {
+                let done = shelltask::complete(wp);
+                if done.refresh { reload(h); ui::nav_refresh(); }
+                if let Some(e) = done.error { warn(h, &e); }
+                0
+            }
             WM_JOB => {
                 let err = *Box::from_raw(wp as *mut Option<String>);
                 reload(h);
@@ -2533,7 +2668,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 match wp {
                     1 => nav(h, true),
                     2 => nav(h, false),
-                    3 => { let (_, dir, sel) = selected(); properties(&sel.first().cloned().unwrap_or(dir)); }
+                    3 => { let (_, dir, sel) = selected(); properties(h, &sel.first().cloned().unwrap_or(dir)); }
                     _ => if let Some(p) = cur_dir().parent() { load(h, p.to_path_buf()) },
                 }
                 0
@@ -2599,6 +2734,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE if desk() => { power::ask(); 0 }
+            WM_CLOSE if !shelltask::can_close(h as isize) => 0,
             WM_DESTROY => { if !desk() { save_place(h); } shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }

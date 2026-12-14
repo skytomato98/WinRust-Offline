@@ -198,6 +198,7 @@ fn glyph(id: usize) -> &'static str {
 fn count() -> usize { ITEMS.with_borrow(|v| v.len()) }
 
 fn enabled(id: usize) -> bool {
+    if crate::shelltask::busy() { return false; }
     match id { RESTORE | DELETE => !selected().is_empty(), _ => count() > 0 }
 }
 
@@ -484,13 +485,18 @@ fn ask(h: HWND, text: &str) -> bool {
 }
 
 /// Runs `op` on the items at `idx`; the ones that failed are named in one message.
-unsafe fn each(h: HWND, idx: &[usize], op: impl Fn(&Item) -> io::Result<()>) {
-    let failed: Vec<String> = ITEMS.with_borrow(|v| idx.iter().filter_map(|&i| v.get(i)).filter_map(|it| op(it).err().map(|e| format!("{}: {e}", it.orig.display()))).collect());
-    reload(h);
-    if !failed.is_empty() { warn(h, &failed.join("\n")); }
+unsafe fn each(h: HWND, idx: &[usize], op: impl Fn(&Item) -> io::Result<()> + Send + 'static) {
+    let items: Vec<Item> = ITEMS.with_borrow(|v| idx.iter().filter_map(|&i| v.get(i).cloned()).collect());
+    if items.is_empty() { return; }
+    crate::shelltask::spawn(h as isize, true, move || {
+        let failed: Vec<String> = items.iter().filter_map(|it| op(it).err().map(|e| format!("{}: {e}", it.orig.display()))).collect();
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+    });
+    InvalidateRect(h, ptr::null(), 0);
 }
 
 unsafe fn command(h: HWND, id: usize) {
+    if crate::shelltask::busy() { return; }
     let all: Vec<usize> = (0..count()).collect();
     match id {
         RESTORE => each(h, &selected(), |it| restore(it).map(|_| ())),
@@ -508,8 +514,12 @@ unsafe fn command(h: HWND, id: usize) {
         EMPTY => {
             let all: Vec<usize> = (0..ALL.with_borrow(|v| v.len())).collect(); // the whole bin, whatever the search shows
             if !all.is_empty() && ask(h, &tf!("Очистить корзину ({})? Это нельзя отменить.", "Empty the Recycle Bin ({} item(s))? This cannot be undone.", ja: "ごみ箱を空にしますか ({} 個)? 元に戻せません。", pt: "Esvaziar a Lixeira ({} item(ns))? Isso não pode ser desfeito.", zh: "清空回收站（{} 个项目）？此操作无法撤消。", all.len())) {
-                SHEmptyRecycleBinW(h, ptr::null(), SHERB_NOCONFIRMATION);
-                reload(h);
+                let owner = h as isize;
+                crate::shelltask::spawn(owner, true, move || {
+                    let result = unsafe { SHEmptyRecycleBinW(owner as _, ptr::null(), SHERB_NOCONFIRMATION) };
+                    if result < 0 { Err(windows::core::Error::from_hresult(windows::core::HRESULT(result)).to_string()) } else { Ok(()) }
+                });
+                InvalidateRect(h, ptr::null(), 0);
             }
         }
         _ => {}
@@ -638,6 +648,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             0
         }
+        crate::shelltask::DONE => {
+            let done = crate::shelltask::complete(wp);
+            if done.refresh { reload(h); }
+            if let Some(e) = done.error { warn(h, &e); }
+            InvalidateRect(h, ptr::null(), 0);
+            0
+        }
+        WM_CLOSE if !crate::shelltask::can_close(h as isize) => 0,
         WM_DESTROY => { PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, wp, lp),
     }
