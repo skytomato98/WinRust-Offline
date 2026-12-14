@@ -242,19 +242,202 @@ struct TrayPopupWatch {
     corrected: bool,
     left: Option<std::time::Instant>,
     started: std::time::Instant,
+    masked: bool,
+    revealed: bool,
+    settled: Option<((i32, i32, i32, i32), std::time::Instant)>,
 }
 
-unsafe fn popup_windows(pid: u32) -> Vec<HWND> {
+/// Keep a pending QQ panel out of composition while its asynchronous layout settles.
+/// Unlike alpha changes this does not interfere with Electron's layered-window renderer.
+struct PopupMask {
+    hwnd: HWND,
+    pid: u32,
+    saved: HRGN,
+}
+
+// USER window/region APIs accept cross-thread handles. The mutex owns each saved
+// region until it is restored; a raw handle is never dereferenced by Rust.
+unsafe impl Send for PopupMask {}
+
+impl Drop for PopupMask {
+    fn drop(&mut self) {
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(self.hwnd, &mut pid);
+            if pid != self.pid || SetWindowRgn(self.hwnd, self.saved, 1) == 0 {
+                if !self.saved.is_null() { DeleteObject(self.saved); }
+            }
+        }
+    }
+}
+
+unsafe fn mask_popup(hwnd: HWND, pid: u32) -> Option<PopupMask> {
+    let mut saved = CreateRectRgn(0, 0, 0, 0);
+    if saved.is_null() { return None; }
+    if GetWindowRgn(hwnd, saved) == 0 { DeleteObject(saved); saved = null_mut(); }
+    let empty = CreateRectRgn(0, 0, 0, 0);
+    if empty.is_null() || SetWindowRgn(hwnd, empty, 0) == 0 {
+        if !empty.is_null() { DeleteObject(empty); }
+        if !saved.is_null() { DeleteObject(saved); }
+        return None;
+    }
+    Some(PopupMask { hwnd, pid, saved })
+}
+
+struct PopupGate {
+    pid: u32,
+    min_width: i32,
+    max_width: i32,
+    min_height: i32,
+    pool_size: (i32, i32),
+    before: Vec<usize>,
+    masks: HashMap<usize, PopupMask>,
+    revealed: Vec<usize>,
+    until: std::time::Instant,
+}
+
+fn popup_gate() -> &'static std::sync::Mutex<Option<PopupGate>> {
+    static GATE: std::sync::OnceLock<std::sync::Mutex<Option<PopupGate>>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+unsafe fn gate_panel(hwnd: HWND) {
+    let Ok(mut gate) = popup_gate().lock() else { return; };
+    let Some(gate) = gate.as_mut() else { return; };
+    let key = hwnd as usize;
+    if std::time::Instant::now() > gate.until || gate.before.contains(&key) || gate.revealed.contains(&key) {
+        return;
+    }
+    let panel = qq_panel_sized(hwnd, gate.pid, gate.min_width, gate.max_width, gate.min_height);
+    if gate.masks.contains_key(&key) {
+        // QQ reuses an initially resizable BrowserWindow from a hidden pool. If it
+        // becomes a normal window instead, restore it immediately without moving it.
+        if IsWindowVisible(hwnd) != 0 && !panel {
+            gate.masks.remove(&key);
+            gate.revealed.push(key);
+        }
+        return;
+    }
+    if !panel && !qq_pool_window(hwnd, gate.pid, gate.pool_size) { return; }
+    if let Some(mask) = mask_popup(hwnd, gate.pid) { gate.masks.insert(key, mask); }
+}
+
+fn popup_gate_start(pid: u32, before: &[HWND]) {
+    static WORKER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (ready, wait) = std::sync::mpsc::sync_channel(0);
+        std::thread::spawn(move || unsafe {
+            use windows_sys::Win32::UI::Accessibility::*;
+            windows_sys::Win32::System::Threading::SetThreadPriority(
+                windows_sys::Win32::System::Threading::GetCurrentThread(), 2);
+            unsafe extern "system" fn event(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32) {
+                if object == 0 && child == 0 && !hwnd.is_null() && matches!(ev, 0x8000 | 0x8002 | 0x800B) { gate_panel(hwnd); }
+            }
+            // Separate message loop: painting/layout on the taskbar must not delay a pre-show mask.
+            let hook = SetWinEventHook(0x8000, 0x800B, null_mut(), Some(event), 0, 0, 2);
+            let _ = ready.send(());
+            if hook.is_null() { return; }
+            let mut msg: MSG = zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            UnhookWinEvent(hook);
+        });
+        let _ = wait.recv();
+    });
+    if let Ok(mut gate) = popup_gate().lock() {
+        *gate = Some(PopupGate { pid, min_width: sc(80), max_width: sc(480), min_height: sc(60), pool_size: (sc(800), sc(600)),
+            before: before.iter().map(|&h| h as usize).collect(), masks: HashMap::new(), revealed: Vec::new(),
+            until: std::time::Instant::now() + std::time::Duration::from_millis(1500) });
+    }
+    // A pooled HWND may predate this hover, so a create event alone is insufficient.
+    for hwnd in unsafe { all_process_windows(pid) } { unsafe { gate_panel(hwnd); } }
+}
+
+fn popup_masked(hwnd: HWND) -> bool {
+    popup_gate().lock().ok().is_some_and(|gate| gate.as_ref().is_some_and(|gate| gate.masks.contains_key(&(hwnd as usize))))
+}
+
+fn popup_reveal(hwnd: HWND) {
+    if let Ok(mut gate) = popup_gate().lock() {
+        if let Some(gate) = gate.as_mut() {
+            gate.revealed.push(hwnd as usize);
+            gate.masks.clear();
+        }
+    }
+}
+
+unsafe fn popup_gate_stop() {
+    if let Ok(mut gate) = popup_gate().lock() {
+        if let Some(gate) = gate.take() {
+            for mask in gate.masks.values() { if IsWindow(mask.hwnd) != 0 { ShowWindow(mask.hwnd, SW_HIDE); } }
+            drop(gate);
+        }
+    }
+}
+
+unsafe fn qq_pool_window(hwnd: HWND, pid: u32, size: (i32, i32)) -> bool {
+    let mut owner = 0;
+    GetWindowThreadProcessId(hwnd, &mut owner);
+    if owner != pid || IsWindowVisible(hwnd) != 0 { return false; }
+    let mut r: RECT = zeroed();
+    GetWindowRect(hwnd, &mut r);
+    if (r.right - r.left, r.bottom - r.top) != size { return false; }
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_APPWINDOW != 0 { return false; }
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+    String::from_utf16_lossy(&class[..len.max(0) as usize]) == "Chrome_WidgetWin_1"
+}
+
+unsafe fn qq_panel(hwnd: HWND, pid: u32) -> bool {
+    qq_panel_sized(hwnd, pid, sc(80), sc(480), sc(60))
+}
+
+unsafe fn qq_panel_sized(hwnd: HWND, pid: u32, min_width: i32, max_width: i32, min_height: i32) -> bool {
+    let mut owner = 0;
+    GetWindowThreadProcessId(hwnd, &mut owner);
+    if owner != pid || hwnd == GetForegroundWindow() { return false; }
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+    let mut r: RECT = zeroed();
+    GetWindowRect(hwnd, &mut r);
+    ex & WS_EX_APPWINDOW == 0 && style & (WS_THICKFRAME | WS_SYSMENU) == 0
+        && String::from_utf16_lossy(&class[..len.max(0) as usize]) == "Chrome_WidgetWin_1"
+        && r.right - r.left >= min_width && r.right - r.left <= max_width && r.bottom - r.top >= min_height
+}
+
+pub(crate) unsafe fn tray_popup_event(event: u32, hwnd: HWND) {
+    if !matches!(event, 0x8000 | 0x8002 | 0x800B) { return; }
+    gate_panel(hwnd);
+    POPUP_WATCH.with_borrow_mut(|watch| {
+        let Some(watch) = watch else { return; };
+        if watch.started.elapsed().as_millis() > 1500 || watch.revealed
+            || !watch.popup.is_null() && watch.popup != hwnd && IsWindowVisible(watch.popup) != 0 && qq_panel(watch.popup, watch.pid)
+            || watch.before.contains(&hwnd)
+            || !qq_panel(hwnd, watch.pid) { return; }
+        if !popup_masked(hwnd) { return; }
+        watch.popup = hwnd;
+        watch.masked = true;
+    });
+    tray_popup_tick();
+}
+
+unsafe fn all_process_windows(pid: u32) -> Vec<HWND> {
     unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
         let (pid, windows) = &mut *(data as *mut (u32, Vec<HWND>));
         let mut owner = 0;
         GetWindowThreadProcessId(hwnd, &mut owner);
-        if owner == *pid && IsWindowVisible(hwnd) != 0 { windows.push(hwnd); }
+        if owner == *pid { windows.push(hwnd); }
         1
     }
     let mut data = (pid, Vec::new());
     EnumWindows(Some(collect), &mut data as *mut _ as LPARAM);
     data.1
+}
+
+unsafe fn popup_windows(pid: u32) -> Vec<HWND> {
+    all_process_windows(pid).into_iter().filter(|&hwnd| IsWindowVisible(hwnd) != 0).collect()
 }
 
 unsafe fn watch_tray_popup(host: HWND, target: TrayTarget) {
@@ -269,8 +452,13 @@ unsafe fn watch_tray_popup(host: HWND, target: TrayTarget) {
     let popup = KNOWN_POPUPS.with_borrow(|popups| popups.get(&(target.0 as usize, target.1)).copied())
         .filter(|&hwnd| { let mut owner = 0; GetWindowThreadProcessId(hwnd, &mut owner); owner == pid })
         .unwrap_or(null_mut());
-    POPUP_WATCH.set(Some(TrayPopupWatch { host, target, pid, before: popup_windows(pid), popup,
-        corrected: false, left: None, started: std::time::Instant::now() }));
+    let secondary = MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST)
+        != MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTONEAREST);
+    let before = popup_windows(pid);
+    if secondary { popup_gate_start(pid, &before); }
+    if secondary && !popup.is_null() && IsWindowVisible(popup) == 0 { gate_panel(popup); }
+    POPUP_WATCH.set(Some(TrayPopupWatch { host, target, pid, before, popup,
+        corrected: false, left: None, started: std::time::Instant::now(), masked: popup_masked(popup), revealed: false, settled: None }));
     SetTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER, 40, None);
 }
 
@@ -283,11 +471,14 @@ pub(crate) unsafe fn tray_popup_tick() {
             close = Some(watch.host);
             return;
         }
+        if watch.started.elapsed().as_millis() > 1500 { popup_reveal(watch.popup); watch.masked = false; watch.revealed = true; }
         if watch.popup.is_null() && watch.started.elapsed().as_millis() > 1500 {
             KillTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER);
             return;
         }
-        let candidates = if watch.popup.is_null() { popup_windows(watch.pid) } else { vec![watch.popup] };
+        let candidates = if watch.popup.is_null() || IsWindowVisible(watch.popup) == 0 {
+            popup_windows(watch.pid)
+        } else { vec![watch.popup] };
         for hwnd in candidates {
             if watch.before.contains(&hwnd) && watch.popup != hwnd || IsWindowVisible(hwnd) == 0 || hwnd == GetForegroundWindow() { continue; }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
@@ -303,7 +494,8 @@ pub(crate) unsafe fn tray_popup_tick() {
             let monitor = MonitorFromWindow(watch.host, MONITOR_DEFAULTTONEAREST);
             watch.popup = hwnd;
             KNOWN_POPUPS.with_borrow_mut(|popups| { popups.insert((watch.target.0 as usize, watch.target.1), hwnd); });
-            if !watch.corrected && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor { break; }
+            watch.masked = popup_masked(hwnd);
+            if !watch.corrected && !watch.masked && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor { break; }
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(monitor, &mut mi) == 0 || width > mi.rcWork.right - mi.rcWork.left
@@ -318,8 +510,17 @@ pub(crate) unsafe fn tray_popup_tick() {
             } else { (cx - width / 2, if at_top() { host.bottom + gap } else { host.top - height - gap }) };
             let x = x.clamp(mi.rcWork.left, mi.rcWork.right - width);
             let y = y.clamp(mi.rcWork.top, mi.rcWork.bottom - height);
+            let geometry = (x, y, width, height);
             if (r.left, r.top) != (x, y) {
                 SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                watch.settled = Some((geometry, std::time::Instant::now()));
+            } else if watch.settled.as_ref().is_none_or(|(last, _)| *last != geometry) {
+                watch.settled = Some((geometry, std::time::Instant::now()));
+            }
+            if watch.settled.as_ref().is_some_and(|(_, since)| since.elapsed().as_millis() >= 120) {
+                popup_reveal(hwnd);
+                watch.masked = false;
+                watch.revealed = true;
             }
             watch.popup = hwnd;
             watch.corrected = true;
@@ -421,11 +622,16 @@ pub(crate) unsafe fn tray_leave(host: HWND) {
 unsafe fn finish_tray_leave(host: HWND) {
     let Some(old) = HOVERED_ICON.get().filter(|h| h.host == host) else { return };
     HOVERED_ICON.set(None);
+    popup_gate_stop();
     POPUP_WATCH.set(None);
     KillTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER);
     KillTimer(BAR.load(Relaxed) as HWND, TRAY_HOVER_TIMER);
     tray_event(old.target, WM_MOUSELEAVE, old.point);
     if old.opened && old.target.3 >= 4 { tray_event(old.target, NIN_POPUPCLOSE, old.point); }
+}
+
+pub(crate) unsafe fn tray_shutdown() {
+    if let Some(hover) = HOVERED_ICON.get() { finish_tray_leave(hover.host); }
 }
 
 pub(crate) fn tray_popup_open(host: HWND) -> bool {

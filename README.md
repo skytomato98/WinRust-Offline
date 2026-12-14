@@ -14,6 +14,7 @@ The fork retains the upstream Git history and original [MIT](LICENSE-MIT) / [Apa
 - Secondary-monitor Start buttons support the Win+X right-click menu.
 - Right-clicking an icon in the hidden-icons panel keeps the panel visible while the application's context menu is open.
 - Tray position queries return the actual drawn icon bounds, including after the pointer leaves. Popups keep the last hovered monitor as their anchor; version 4 popup events use the icon center instead of the cursor.
+- QQ NT panels on secondary monitors remain masked while their initial asynchronous layout settles. An independent window-event thread covers hidden window reuse; rendering resumes after the target bounds remain stable for at least 120 ms. Ordinary windows recover their original region without being repositioned.
 - QQ NT hover panels that clamp themselves to the primary display are anchored to the hovered icon's monitor. Moving from the icon into its panel keeps it open; leaving both closes it after a short grace period. Only a newly shown QQ hover panel is repositioned.
 - Native tray hover callbacks allow applications such as QQ/TIM to display their own unread-message popups. WinRust does not read chat contents. Behavior still depends on the application's tray implementation.
 - Quick settings includes a playback-device picker beside the volume slider. Volume controls follow the current default device.
