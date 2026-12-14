@@ -98,6 +98,8 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
     });
     ICON_HOSTS.with_borrow_mut(|hosts| hosts.retain(|&(hwnd, uid), _| TAPPS.with_borrow(|t|
         t.iter().any(|x| !x.hidden && x.hwnd as usize == hwnd && x.uid == uid))));
+    KNOWN_POPUPS.with_borrow_mut(|popups| popups.retain(|&(hwnd, uid), _| TAPPS.with_borrow(|t|
+        t.iter().any(|x| !x.hidden && x.hwnd as usize == hwnd && x.uid == uid))));
     if let Some(hover) = HOVERED_ICON.get() {
         let present = TAPPS.with_borrow(|t| t.iter().any(|x| !x.hidden && (x.hwnd, x.uid, x.cb, x.ver) == hover.target));
         if !present { finish_tray_leave(hover.host); }
@@ -216,6 +218,7 @@ thread_local! {
     static HOVERED_ICON: Cell<Option<TrayHover>> = const { Cell::new(None) };
     static ICON_HOSTS: RefCell<HashMap<(usize, u32), HWND>> = RefCell::new(HashMap::new());
     static POPUP_WATCH: RefCell<Option<TrayPopupWatch>> = const { RefCell::new(None) };
+    static KNOWN_POPUPS: RefCell<HashMap<(usize, u32), HWND>> = RefCell::new(HashMap::new());
 }
 
 type TrayTarget = (HWND, u32, u32, u32);
@@ -263,7 +266,10 @@ unsafe fn watch_tray_popup(host: HWND, target: TrayTarget) {
     let mut pid = 0;
     GetWindowThreadProcessId(target.0, &mut pid);
     if pid == 0 { return; }
-    POPUP_WATCH.set(Some(TrayPopupWatch { host, target, pid, before: popup_windows(pid), popup: null_mut(),
+    let popup = KNOWN_POPUPS.with_borrow(|popups| popups.get(&(target.0 as usize, target.1)).copied())
+        .filter(|&hwnd| { let mut owner = 0; GetWindowThreadProcessId(hwnd, &mut owner); owner == pid })
+        .unwrap_or(null_mut());
+    POPUP_WATCH.set(Some(TrayPopupWatch { host, target, pid, before: popup_windows(pid), popup,
         corrected: false, left: None, started: std::time::Instant::now() }));
     SetTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER, 40, None);
 }
@@ -283,7 +289,7 @@ pub(crate) unsafe fn tray_popup_tick() {
         }
         let candidates = if watch.popup.is_null() { popup_windows(watch.pid) } else { vec![watch.popup] };
         for hwnd in candidates {
-            if watch.before.contains(&hwnd) || IsWindowVisible(hwnd) == 0 || hwnd == GetForegroundWindow() { continue; }
+            if watch.before.contains(&hwnd) && watch.popup != hwnd || IsWindowVisible(hwnd) == 0 || hwnd == GetForegroundWindow() { continue; }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let mut class = [0u16; 64];
@@ -295,7 +301,9 @@ pub(crate) unsafe fn tray_popup_tick() {
             let (width, height) = (r.right - r.left, r.bottom - r.top);
             if width < sc(80) || width > sc(480) || height < sc(80) { continue; }
             let monitor = MonitorFromWindow(watch.host, MONITOR_DEFAULTTONEAREST);
-            if !watch.corrected && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor { continue; }
+            watch.popup = hwnd;
+            KNOWN_POPUPS.with_borrow_mut(|popups| { popups.insert((watch.target.0 as usize, watch.target.1), hwnd); });
+            if !watch.corrected && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor { break; }
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(monitor, &mut mi) == 0 || width > mi.rcWork.right - mi.rcWork.left
