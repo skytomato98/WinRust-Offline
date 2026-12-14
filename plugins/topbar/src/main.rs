@@ -2509,6 +2509,7 @@ unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Accessibility::HW
     if bar.is_null() {
         return;
     }
+    if ev == 0x8002 { tray_popup_tick(); } // place a newly shown QQ hover panel before the next timer frame
     let known = || BTNS.with_borrow(|b| b.iter().any(|b| b.wins.contains(&w)));
     let top = || GetAncestor(w, GA_PARENT) == GetDesktopWindow();
     let relevant = match ev {
@@ -3817,6 +3818,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_PAINT => paint(hwnd),
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == TRAY_HOVER_TIMER => tray_hover_open(),
+        WM_TIMER if wp == TRAY_POPUP_TIMER => tray_popup_tick(),
         WM_TIMER if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = HOT.get();

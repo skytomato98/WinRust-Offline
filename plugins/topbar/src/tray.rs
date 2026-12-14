@@ -96,9 +96,11 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
             _ => {}
         }
     });
+    ICON_HOSTS.with_borrow_mut(|hosts| hosts.retain(|&(hwnd, uid), _| TAPPS.with_borrow(|t|
+        t.iter().any(|x| !x.hidden && x.hwnd as usize == hwnd && x.uid == uid))));
     if let Some(hover) = HOVERED_ICON.get() {
         let present = TAPPS.with_borrow(|t| t.iter().any(|x| !x.hidden && (x.hwnd, x.uid, x.cb, x.ver) == hover.target));
-        if !present { tray_leave(hover.host); }
+        if !present { finish_tray_leave(hover.host); }
     }
 }
 
@@ -109,27 +111,57 @@ fn icon_query(d: &[u8]) -> Option<(u32, isize, u32, [u8; 16])> {
     (d.len() >= 40).then(|| (u(4), u(16) as i32 as isize, u(20), d[24..40].try_into().unwrap()))
 }
 
-/// Tauri's tray library drops a click when Windows cannot say where the icon is (#316). None = not one of ours.
-// Hovered icons report their drawn slot (including secondary monitors); other queries fall back to the pointer.
+/// A tray location belongs to its icon and host, not to the pointer. Electron/QQ may
+/// query asynchronously, after WM_MOUSELEAVE or while the pointer is over its popup.
 unsafe fn icon_rect(d: &[u8]) -> Option<LRESULT> {
     let (op, h, uid, guid) = icon_query(d)?;
-    let ours = TAPPS.with_borrow(|t| t.iter().any(|x| if guid != [0; 16] { x.guid == guid } else { x.hwnd as isize == h && x.uid == uid }));
-    if !ours {
-        return None;
+    if !matches!(op, 1 | 2) { return None; }
+    let (index, key) = TAPPS.with_borrow(|t| t.iter().enumerate().find(|(_, x)| !x.hidden && if guid != [0; 16] {
+        x.guid == guid
+    } else { x.hwnd as isize == h && x.uid == uid }).map(|(i, x)| (i, (x.hwnd as usize, x.uid))))?;
+    let last = ICON_HOSTS.with_borrow(|hosts| hosts.get(&key).copied());
+    let primary = BAR.load(Relaxed) as HWND;
+    let hosts = last.into_iter().chain([primary, TRAYFLY.get()]).chain(second::tray_hosts());
+    let mut bounds = None;
+    for host in hosts {
+        if let Some(r) = drawn_icon_rect(host, index) {
+            bounds = Some(r);
+            break;
+        }
     }
-    let hovered = HOVERED_ICON.get().filter(|x| if guid != [0; 16] {
-        TAPPS.with_borrow(|t| t.iter().any(|t| t.guid == guid && (t.hwnd, t.uid, t.cb, t.ver) == x.target))
-    } else { x.target.0 as isize == h && x.target.1 == uid });
-    if let Some(x) = hovered {
-        let r = x.bounds;
-        let (a, b) = if op == 1 { (r.left, r.top) } else { (r.right - r.left, r.bottom - r.top) };
-        return Some(((a as u32 & 0xffff) | (b as u32) << 16) as i32 as LRESULT);
-    }
-    let mut p: POINT = zeroed();
-    GetCursorPos(&mut p);
-    let s = sc(24);
-    let (a, b) = if op == 1 { (p.x - s / 2, p.y - s / 2) } else { (s, s) };
+    // A closed overflow has no drawn icon. Anchor it to the primary chevron until opened.
+    let r = bounds.or_else(|| primary_tray_rect(primary, 0))?;
+    let (a, b) = if op == 1 { (r.left, r.top) } else { (r.right - r.left, r.bottom - r.top) };
     Some(((a as u32 & 0xffff) | (b as u32) << 16) as i32 as LRESULT)
+}
+
+unsafe fn screen_rect(host: HWND, mut r: RECT) -> RECT {
+    MapWindowPoints(host, null_mut(), &mut r as *mut RECT as *mut POINT, 2);
+    r
+}
+
+unsafe fn primary_tray_rect(host: HWND, slot: usize) -> Option<RECT> {
+    if host.is_null() || IsWindowVisible(host) == 0 { return None; }
+    let pos = bar_layout(host).apps.0 + slot as i32 * sc(24);
+    let size = icon_sc(16);
+    let (left, top) = if vert() { ((bar_h() - size) / 2, pos + (sc(24) - size) / 2) }
+        else { (pos + (sc(24) - size) / 2, (bar_h() - size) / 2) };
+    Some(screen_rect(host, RECT { left, top, right: left + size, bottom: top + size }))
+}
+
+unsafe fn drawn_icon_rect(host: HWND, index: usize) -> Option<RECT> {
+    if host.is_null() || IsWindowVisible(host) == 0 { return None; }
+    if host == BAR.load(Relaxed) as HWND {
+        return primary_tray_rect(host, bar_idx().iter().position(|&i| i == index)? + 1);
+    }
+    let r = if host == TRAYFLY.get() {
+        let slot = over_idx().iter().position(|&i| i == index)?;
+        let (cols, _, _) = fly_size();
+        let left = sc(8) + (slot % cols) as i32 * sc(FCELL) + sc(19) - sc(16) / 2;
+        let top = sc(8) + (slot / cols) as i32 * sc(FCELL) + sc(18) - sc(16) / 2;
+        RECT { left, top, right: left + sc(16), bottom: top + sc(16) }
+    } else { second::icon_bounds(host, index)? };
+    Some(screen_rect(host, r))
 }
 
 /// What ITaskbarList asks of the task band, applied to `skip`: DeleteTab (HSHELL_WINDOWDESTROYED for a window that lives
@@ -182,6 +214,8 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
 thread_local! {
     static LAST_CLICK: Cell<(usize, u32, u32)> = const { Cell::new((0, 0, 0)) }; // (icon window, icon id, tick) of the last left click
     static HOVERED_ICON: Cell<Option<TrayHover>> = const { Cell::new(None) };
+    static ICON_HOSTS: RefCell<HashMap<(usize, u32), HWND>> = RefCell::new(HashMap::new());
+    static POPUP_WATCH: RefCell<Option<TrayPopupWatch>> = const { RefCell::new(None) };
 }
 
 type TrayTarget = (HWND, u32, u32, u32);
@@ -194,6 +228,108 @@ struct TrayHover {
     opened: bool,
 }
 pub(crate) const TRAY_HOVER_TIMER: usize = 42;
+pub(crate) const TRAY_POPUP_TIMER: usize = 43;
+
+struct TrayPopupWatch {
+    host: HWND,
+    target: TrayTarget,
+    pid: u32,
+    before: Vec<HWND>,
+    popup: HWND,
+    corrected: bool,
+    left: Option<std::time::Instant>,
+    started: std::time::Instant,
+}
+
+unsafe fn popup_windows(pid: u32) -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+        let (pid, windows) = &mut *(data as *mut (u32, Vec<HWND>));
+        let mut owner = 0;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == *pid && IsWindowVisible(hwnd) != 0 { windows.push(hwnd); }
+        1
+    }
+    let mut data = (pid, Vec::new());
+    EnumWindows(Some(collect), &mut data as *mut _ as LPARAM);
+    data.1
+}
+
+unsafe fn watch_tray_popup(host: HWND, target: TrayTarget) {
+    // QQ NT clamps its hover panel to the primary display even when getBounds()
+    // reports the secondary icon correctly. Observe only this hover's new panel.
+    let qq = TAPPS.with_borrow(|t| t.iter().any(|t| (t.hwnd, t.uid, t.cb, t.ver) == target
+        && matches!(t.key.as_str(), "qq.exe" | "qqnt.exe")));
+    if !qq { return; }
+    let mut pid = 0;
+    GetWindowThreadProcessId(target.0, &mut pid);
+    if pid == 0 { return; }
+    POPUP_WATCH.set(Some(TrayPopupWatch { host, target, pid, before: popup_windows(pid), popup: null_mut(),
+        corrected: false, left: None, started: std::time::Instant::now() }));
+    SetTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER, 40, None);
+}
+
+pub(crate) unsafe fn tray_popup_tick() {
+    let mut close = None;
+    POPUP_WATCH.with_borrow_mut(|watch| {
+        let Some(watch) = watch else { return; };
+        if IsWindowVisible(watch.host) == 0 || watch.left.is_some_and(|left| left.elapsed().as_millis() > 220)
+            && !popup_contains_pointer(watch.popup) {
+            close = Some(watch.host);
+            return;
+        }
+        if watch.popup.is_null() && watch.started.elapsed().as_millis() > 1500 {
+            KillTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER);
+            return;
+        }
+        let candidates = if watch.popup.is_null() { popup_windows(watch.pid) } else { vec![watch.popup] };
+        for hwnd in candidates {
+            if watch.before.contains(&hwnd) || IsWindowVisible(hwnd) == 0 || hwnd == GetForegroundWindow() { continue; }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if ex & WS_EX_TOPMOST == 0 || ex & WS_EX_APPWINDOW != 0 || style & (WS_THICKFRAME | WS_SYSMENU) != 0
+                || String::from_utf16_lossy(&class[..len.max(0) as usize]) != "Chrome_WidgetWin_1" { continue; }
+            let mut r: RECT = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let (width, height) = (r.right - r.left, r.bottom - r.top);
+            if width < sc(80) || width > sc(480) || height < sc(80) { continue; }
+            let monitor = MonitorFromWindow(watch.host, MONITOR_DEFAULTTONEAREST);
+            if !watch.corrected && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor { continue; }
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut mi) == 0 || width > mi.rcWork.right - mi.rcWork.left
+                || height > mi.rcWork.bottom - mi.rcWork.top { continue; }
+            let index = TAPPS.with_borrow(|t| t.iter().position(|t| (t.hwnd, t.uid, t.cb, t.ver) == watch.target));
+            let Some(icon) = index.and_then(|i| drawn_icon_rect(watch.host, i)) else { continue; };
+            let mut host: RECT = zeroed();
+            GetWindowRect(watch.host, &mut host);
+            let (cx, cy, gap) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2, sc(6));
+            let (x, y) = if watch.host == BAR.load(Relaxed) as HWND && vert() {
+                (if host.left <= mi.rcMonitor.left { host.right + gap } else { host.left - width - gap }, cy - height / 2)
+            } else { (cx - width / 2, if at_top() { host.bottom + gap } else { host.top - height - gap }) };
+            let x = x.clamp(mi.rcWork.left, mi.rcWork.right - width);
+            let y = y.clamp(mi.rcWork.top, mi.rcWork.bottom - height);
+            if (r.left, r.top) != (x, y) {
+                SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            watch.popup = hwnd;
+            watch.corrected = true;
+            break;
+        }
+    });
+    if let Some(host) = close { finish_tray_leave(host); }
+}
+
+unsafe fn popup_contains_pointer(popup: HWND) -> bool {
+    if popup.is_null() || IsWindowVisible(popup) == 0 { return false; }
+    let mut point: POINT = zeroed();
+    let mut r: RECT = zeroed();
+    GetCursorPos(&mut point);
+    GetWindowRect(popup, &mut r);
+    point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom
+}
+
 const NIN_POPUPOPEN: u32 = WM_USER + 6;
 const NIN_POPUPCLOSE: u32 = WM_USER + 7;
 
@@ -214,10 +350,14 @@ pub(crate) unsafe fn tray_hover(host: HWND, target: Option<TrayTarget>, bounds: 
     let previous = HOVERED_ICON.get();
     let same = previous.is_some_and(|h| h.host == host && h.target == target);
     if !same {
-        if let Some(old) = previous { tray_leave(old.host); }
+        if let Some(old) = previous { finish_tray_leave(old.host); }
+        watch_tray_popup(host, target);
+    } else {
+        POPUP_WATCH.with_borrow_mut(|watch| { if let Some(watch) = watch { watch.left = None; } });
     }
     let mut point: POINT = zeroed();
     GetCursorPos(&mut point);
+    ICON_HOSTS.with_borrow_mut(|hosts| { hosts.insert((target.0 as usize, target.1), host); });
     HOVERED_ICON.set(Some(TrayHover { host, target, bounds, point, opened: same && previous.is_some_and(|h| h.opened) }));
     tray_event(target, WM_MOUSEMOVE, point);
     if !same {
@@ -251,12 +391,30 @@ pub(crate) unsafe fn tray_hover_open() {
     hover.opened = true;
     HOVERED_ICON.set(Some(hover));
     tray_event(hover.target, WM_MOUSEHOVER, point);
-    if hover.target.3 >= 4 { tray_event(hover.target, NIN_POPUPOPEN, point); }
+    let anchor = TAPPS.with_borrow(|t| t.iter().position(|t| (t.hwnd, t.uid, t.cb, t.ver) == hover.target))
+        .and_then(|i| drawn_icon_rect(hover.host, i))
+        .map_or(point, |r| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+    if hover.target.3 >= 4 { tray_event(hover.target, NIN_POPUPOPEN, anchor); }
 }
 
 pub(crate) unsafe fn tray_leave(host: HWND) {
+    // Let the pointer cross the small gap from the QQ icon into its own hover panel.
+    // Closing NIN_POPUPCLOSE immediately made a correctly moved panel flash and vanish.
+    let delayed = POPUP_WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch.as_mut().filter(|watch| watch.host == host && !watch.popup.is_null()
+            && IsWindowVisible(watch.popup) != 0 && IsWindowVisible(host) != 0) {
+            watch.left.get_or_insert_with(std::time::Instant::now);
+            true
+        } else { false }
+    });
+    if !delayed { finish_tray_leave(host); }
+}
+
+unsafe fn finish_tray_leave(host: HWND) {
     let Some(old) = HOVERED_ICON.get().filter(|h| h.host == host) else { return };
     HOVERED_ICON.set(None);
+    POPUP_WATCH.set(None);
+    KillTimer(BAR.load(Relaxed) as HWND, TRAY_POPUP_TIMER);
     KillTimer(BAR.load(Relaxed) as HWND, TRAY_HOVER_TIMER);
     tray_event(old.target, WM_MOUSELEAVE, old.point);
     if old.opened && old.target.3 >= 4 { tray_event(old.target, NIN_POPUPCLOSE, old.point); }

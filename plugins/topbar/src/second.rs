@@ -190,6 +190,23 @@ fn tray_x(width: i32, n: usize, k: usize) -> i32 {
     width - clock_w() - (n as i32 + 1 - k as i32) * sc(TRAY_W)
 }
 
+/// Return the icon's actual drawn rectangle in client coordinates.
+/// Location queries also run after the pointer has left the bar.
+pub(crate) unsafe fn icon_bounds(hwnd: HWND, index: usize) -> Option<RECT> {
+    let kept = icons(hwnd);
+    let k = kept.iter().position(|&i| i == index)?;
+    let mut r: RECT = zeroed();
+    GetClientRect(hwnd, &mut r);
+    let size = sc(16);
+    let left = tray_x(r.right, kept.len(), k + 1) + (sc(TRAY_W) - size) / 2;
+    let top = r.bottom / 2 - size / 2;
+    Some(RECT { left, top, right: left + size, bottom: top + size })
+}
+
+pub(crate) fn tray_hosts() -> Vec<HWND> {
+    bars().into_iter().map(|b| b.0).collect()
+}
+
 unsafe fn choose(hwnd: HWND) {
     let monitor = monitor_of(hwnd);
     let keys = kept(&kept_file(), monitor);
